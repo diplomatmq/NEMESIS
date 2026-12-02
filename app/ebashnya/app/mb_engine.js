@@ -80,7 +80,9 @@ function mbCast(W,f,s,tg,d){
   if(s.kind==='melee')mbHit(W,f,tg,false,SK);
   else if(s.kind==='dash'){if(s.hops>1){f.hops=[];let cur=tg;for(let k=0;k<s.hops;k++){f.hops.push(cur);cur=mbNearOf(W,cur,f,60)||cur;}f.hopT=0;f.hopN=0;f.hopK=SK*0.8;f.dur=s.hops*0.17+0.2;ev.god=1;}else{mbHop(W,f,tg,10,SK);ev.to={x:f.x,y:f.y};}}
   else if(s.kind==='ranged'){const life=Math.max(0.15,d/140);ev.travel=life;W.proj.push({a:f,b:tg,x0:f.x+f.face*8,y0:f.y-16,t:0,life,skill:SK,col:MB_PCOL[f.proj]||MB_PCOL.arcane});}
-  else if(s.kind==='aoe'){const r=s.r||30;let n=0;for(const o of W.f){if(!o.alive||o===f||n>=6)continue;if((o.x-f.x)**2+(o.y-f.y)**2<=r*r){mbHit(W,f,o,false,SK*0.75);n++;}}}
+  else if(s.kind==='aoe'){const r=s.r||30;let n=0;for(const o of W.f){if(!o.alive||o===f||n>=6)continue;if((o.x-f.x)**2+(o.y-f.y)**2<=r*r){mbHit(W,f,o,false,SK*0.75);n++;}}
+    /* v281: a spin or a shockwave cuts the enemy skeletons around as well (before, only fighters were hit) */
+    let m=0;for(const o of W.mins){if(!o.alive||o.own===f||m>=6)continue;if((o.x-f.x)**2+(o.y-f.y)**2<=r*r){mbHit(W,f,o,false,SK*0.75);m++;}}}
   else if(s.kind==='summon'){const mine=W.mins.filter(m=>m.own===f).length,n=Math.max(0,Math.min(s.n||2,4-mine));
     for(let k=0;k<n;k++){const a=W.rnd()*6.28;W.mins.push({skel:1,kind:'skel',own:f,name:f.name,alive:true,hp:1,max:1,tgt:null,x:f.x+Math.cos(a)*14,y:f.y+Math.sin(a)*8,face:f.face,life:s.dur||10,
       spawnT:0.35,state:'spawn',anim:0,hitT:0,hitAnim:0,atkT:0.4,pCrit:0.05,dmgK:0.55,st:{str:0}});}}

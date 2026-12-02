@@ -320,6 +320,7 @@ h2 small{font-size:11px;letter-spacing:.06em;color:var(--dim);text-transform:non
 .picbox{height:150px;width:100%;display:flex;align-items:flex-end;justify-content:center}
 .portrait .pic,.herocard .pic{max-width:100%;max-height:100%;height:150px;width:auto;object-fit:contain;image-rendering:pixelated;animation:bob 1.2s steps(2) infinite}
 @keyframes bob{50%{transform:translateY(3px)}}
+.hpow{font-size:14px;color:var(--dim);white-space:nowrap}.hpow b{color:var(--gold);font-weight:700}
 .mini-stats{display:grid;grid-template-columns:repeat(2,auto);gap:4px 14px;font-size:14px}
 .mini-stats span{display:flex;align-items:center;gap:5px;white-space:nowrap}
 .mini-stats img{width:16px;height:16px}
@@ -4840,7 +4841,7 @@ const SFX={ctx:null,on:true,vol:1,
     // the same sound at most every 40 ms, and no more than 7 at once: a crowd of hits stays one sound, not a roar
     if(now-(this._last[n]||0)<40)return false;this._win=this._win.filter(x=>now-x<120);if(this._win.length>=7)return false;
     this._last[n]=now;this._win.push(now);return true;},
-  init(){if(this.ctx)return;try{this.ctx=new(window.AudioContext||window.webkitAudioContext)();}catch(e){this.ctx=null;}},
+  init(){if(this.ctx)return;try{audioAmbient();this.ctx=new(window.AudioContext||window.webkitAudioContext)();}catch(e){this.ctx=null;}},
   tone(f,d,type,vol,slide,delay){const c=this.ctx;if(!c||!this.on)return;const t=c.currentTime+(delay||0);const o=c.createOscillator(),g=c.createGain();o.type=type||'square';o.frequency.setValueAtTime(f,t);if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+slide),t+d);g.gain.setValueAtTime(vol||0.04,t);g.gain.exponentialRampToValueAtTime(0.0001,t+d);o.connect(g).connect(this.out());o.start(t);o.stop(t+d+0.02);},
   noise(d,vol,delay,freq){const c=this.ctx;if(!c||!this.on)return;const t=c.currentTime+(delay||0);const n=Math.floor(c.sampleRate*d),buf=c.createBuffer(1,n,c.sampleRate),ch=buf.getChannelData(0);for(let i=0;i<n;i++)ch[i]=(Math.random()*2-1)*(1-i/n);const s=c.createBufferSource();s.buffer=buf;const fl=c.createBiquadFilter();fl.type='bandpass';fl.frequency.value=freq||1500;const g=c.createGain();g.gain.value=vol||0.05;s.connect(fl).connect(g).connect(this.out());s.start(t);},
   play(n){if(!this.ctx||!this.on||window.__catching||document.hidden||!this.ok(n))return;switch(n){
@@ -6809,6 +6810,10 @@ function walkTo(x,y){let x0,y0;return p=>{if(x0===undefined){x0=SC.hero.x;y0=SC.
 let lastTs=performance.now();
 const SIMQ=[];function simAfter(sec,fn){SIMQ.push({t:SC.time+sec,fn});}
 function simTimers(){if(!SIMQ.length)return;for(let i=SIMQ.length-1;i>=0;i--){const q=SIMQ[i];if(SC.time>=q.t){SIMQ.splice(i,1);try{q.fn();}catch(e){console.error(e);}}}}
+/* v280: the game's sound mixes with the phone's own music (Spotify, Apple Music…) instead of stopping it.
+   iPhone (iOS 17+): the Audio Session API — «ambient» sound plays along with other apps and follows the silent switch. */
+function audioAmbient(){try{const a=navigator.audioSession;if(a&&a.type!=='ambient')a.type='ambient';}catch(e){}}
+audioAmbient();
 /* ---- MUSIC: two players crossfade between the tower playlist and boss themes ---- */
 const MUSIC_BASE=(window.EMBER_MUSIC||'music/');
 const Music=window.__music={a:null,b:null,cur:null,want:null,track:'',vol:0.5,on:true,started:false,idx:0,
@@ -6821,7 +6826,7 @@ const Music=window.__music={a:null,b:null,cur:null,want:null,track:'',vol:0.5,on
     e.addEventListener('error',()=>{if(e!==this.cur||!this.track)return;this.bad[this.track]=1;const k=this.want||'tower';if(this.alive(k)||this.alive('tower'))this.play(this.pick(k),true);});
     return e;},
   alive(kind){return (this.lists[kind]||[]).some(n=>!this.bad[n]);},
-  start(){if(this.started)return;this.started=true;try{SFX.init();if(SFX.ctx&&SFX.ctx.state!=='running')SFX.ctx.resume();}catch(e){}this.a=this.el();this.b=this.el();this.apply();},
+  start(){if(this.started)return;this.started=true;audioAmbient();try{SFX.init();if(SFX.ctx&&SFX.ctx.state!=='running')SFX.ctx.resume();}catch(e){}this.a=this.el();this.b=this.el();this.apply();},
   /* iPhones ignore audio.volume: the music goes through a Web Audio gain instead, which every phone honours */
   /* only where audio.volume is ignored (iPhone/iPad). Elsewhere a media element routed through Web Audio is resampled to the context's clock,
      and when the page is busy that resampler drifts: the music audibly speeds up and slows down. So desktop and Android use plain volume. */
@@ -6861,7 +6866,7 @@ setInterval(()=>{const c=Music.cur;if(!Music.started||!Music.on||document.hidden
   if(!c.paused&&c.currentTime===musicLastT){if(++musicStuck>=2)Music.needWake=true;}else musicStuck=0;musicLastT=c.currentTime;
   if(SFX.ctx&&SFX.ctx.state!=='running'&&!Music.volOk)Music.needWake=true;},2000);
 /* phones unlock sound on a finished touch (iPhone: touchend / click, not touchstart), so every one of them may wake the music */
-function musicWake(){try{if(SFX.ctx&&SFX.ctx.state!=='running')SFX.ctx.resume();}catch(e){}
+function musicWake(){audioAmbient();try{if(SFX.ctx&&SFX.ctx.state!=='running')SFX.ctx.resume();}catch(e){}
   if(S&&Music.on&&!Music.started){Music.start();Music.set(musicKind());return;}
   if(!Music.started||!Music.on||document.hidden)return;
   // a phone only lets sound start inside a touch: the rebuild itself happens on the touch after a failed wake
@@ -6886,7 +6891,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='279';
+const APP_VER='317';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -7743,6 +7748,7 @@ async function starsCall(kind,arg,again){
   starsBusy=false;
   if(!r){toast(starsOnline()||starsLocal()?'Сервер не ответил — звёзды не списаны':'Звёзды работают, когда игра открыта в Telegram',null);return null;}
   STARS=Object.assign({},STARS||{},r);updStars();
+  if(r.ok===false&&r.reason==='cls_lock'){CLS_LOCK=true;toast('Смена класса закрыта до конца сезона',null);return null;}
   if(r.ok===false&&r.reason==='balance'){
     if(starsReal()&&!again){if(await starsShort(r.need,r.balance))return starsCall(kind,arg,true);return null;}
     toast(`Не хватает звёзд: нужно ${r.need}`,STAR_ICON);starsModal();return null;}
@@ -8047,7 +8053,7 @@ function renderBag(){
   $('v-bag').innerHTML=`
   <div class="panel px"><div class="doll">
     <div class="slotcol">${slotCell('helmet')}${slotCell('armor')}${slotCell('boots')}</div>
-    <div class="portrait"><div class="picbox">${standHTML()}</div><div class="mini-stats">
+    <div class="portrait"><div class="picbox">${standHTML()}</div><div class="hpow">Сила героя <b>${fmtN(heroPower(hs))}</b></div><div class="mini-stats">
       <span><img src="${UI.hp}" alt="">${hs.hp}</span><span><img src="${UI.atk}" alt="">${hs.atk}</span><span><img src="${UI.def}" alt="">${hs.def}</span>
       <span><img src="${UI.crit}" alt="">${hs.crit}%</span><span><img src="${UI.cdmg}" alt="">${hs.cdmg}%</span><span><img src="${UI.spd}" alt="">${hs.aps.toFixed(2)}</span>${hs.lsTot?`<span><img src="${UI.ls}" alt="">${hs.lsTot}%</span>`:''}${hs.sres?`<span><img src="${UI.sres}" alt="">${hs.sres}%</span>`:''}</div></div>
     <div class="slotcol">${slotCell('weapon')}${slotCell('ring')}<div class="slot"></div></div>
@@ -8488,7 +8494,7 @@ function renderHero(){
   $('v-hero').innerHTML=`
   <div class="panel px px-gold"><div class="herocard"><div class="picbox">${standHTML()}</div>
     <div style="min-width:0"><div class="hclass">${L.CLASSES[S.cls].ru} · ${L.CLASSES[S.cls].range?"дальний бой":"ближний бой"}</div><div class="hname"><span>${esc(S.name)}</span><button class="ren" data-act="rename" aria-label="Переименовать героя">✎</button></div>
-      <div class="sub" style="margin-top:2px">Уровень <span class="num" style="color:var(--gold)">${S.level}</span></div>
+      <div class="sub" style="margin-top:2px">Уровень <span class="num" style="color:var(--gold)">${S.level}</span> · Сила <span class="num" style="color:var(--gold)">${fmtN(heroPower(hs))}</span></div>
       <div class="xpline"><div class="bar"><i style="width:calc(${(100*S.xp/need).toFixed(1)}% - 4px)"></i><span>${S.xp} / ${need} опыта</span></div></div></div></div></div>
   <div class="bagbar"><button class="btn sm" data-act="pickclass">Сменить класс</button></div>
   ${heroTabs()}
@@ -10871,7 +10877,15 @@ function gearModal(){
 function admRest(){const m=COOLDOWN_MS/60000;return `<h2>Отдых после боя</h2><p class="note" style="margin:0">Сколько герой отдыхает после каждого боя — у всех игроков, с ${REST_FULL_LV} уровня. Сейчас: <b>${restTxt(COOLDOWN_MS)}</b>. Новички отдыхают меньше: ${restTxt(restMs(1))} на 1 уровне, дальше по 30 с за шаг — до полного к ${REST_FULL_LV} уровню. Меняется у всех в течение минуты; если отдых стал короче, текущий тоже сокращается.</p>
     <div class="dbgrow">${[[0.25,'15 с'],[1,'1 мин'],[3,'3 мин'],[5,'5 мин'],[10,'10 мин'],[30,'30 мин']].map(([v,l])=>`<button class="btn sm ${Math.abs(v-m)<1e-9?'gold':''}" data-act="rest-set" data-m="${v}">${l}</button>`).join('')}</div>
     <div class="dbgrow"><input id="restIn" class="ninput" type="number" inputmode="decimal" min="0" max="1440" step="0.5" placeholder="минуты" style="flex:1;min-width:0"><button class="btn sm gold" data-act="rest-set">Поставить</button></div>
-    <p class="note nstat" id="restStat" style="margin:0"></p>`;}
+    <p class="note nstat" id="restStat" style="margin:0"></p>
+    <h2>Смена класса</h2><p class="note" style="margin:0">Можно ли игрокам менять класс. Закрой к концу сезона — для номинаций «лучший в классе». Новая игра с нуля другим классом остаётся. Сейчас: <b>${CLS_LOCK?'закрыта':'открыта'}</b>.</p>
+    <div class="dbgrow"><button class="btn sm ${CLS_LOCK?'':'gold'}" data-act="clslock" data-on="0">Открыта</button><button class="btn sm ${CLS_LOCK?'gold':''}" data-act="clslock" data-on="1">Закрыта</button></div>
+    <p class="note nstat" id="clsStat" style="margin:0"></p>`;}
+async function clsLockPost(on){const st=(m,ok)=>{const el=$('clsStat');if(el){el.textContent=m;el.style.color=ok===true?'#7be38a':ok===false?'#ff8a8a':'';}};
+  const W=window.Telegram&&window.Telegram.WebApp;if(!W||!W.initData){st('Менять можно только из Telegram с аккаунта владельца',false);return;}
+  st('Отправляю…');try{const r=await fetch(NOTICE_API+'/admin/clslock',{method:'POST',headers:{'Content-Type':'application/json','X-Init-Data':W.initData},body:JSON.stringify({on})});
+    const d=await r.json().catch(()=>({}));if(!r.ok||!d.ok)throw (d.reason||r.status);CLS_LOCK=!!d.on;if(STARS)STARS.class_lock=CLS_LOCK;adminModal();const m=CLS_LOCK?'✓ Смена класса закрыта у всех':'✓ Смена класса снова открыта';st(m,true);toast(m,UI.check);SFX.play('buff');}
+  catch(e){st('✗ Сервер не принял ('+e+')',false);}}
 async function restPost(min){const st=(m,ok)=>{const el=$('restStat');if(el){el.textContent=m;el.style.color=ok===true?'#7be38a':ok===false?'#ff8a8a':'';}};
   if(!isFinite(min)||min<0||min>1440){st('Нужно число минут от 0 до 1440',false);return;}
   const W=window.Telegram&&window.Telegram.WebApp;if(!W||!W.initData){st('Менять можно только из Telegram с аккаунта владельца',false);return;}
@@ -11084,7 +11098,7 @@ document.addEventListener('click',ev=>{
         confirmAsk(free?`Сменить класс на <b>${C2.ru}</b>? Первая смена бесплатная, следующие — ${STAR_PRICE.class} ${STI()}. Очки навыков вернутся, вещи останутся.`:`Сменить класс на <b>${C2.ru}</b> за <b>${STAR_PRICE.class} ${STI()}</b>? Очки навыков вернутся, вещи останутся.`,
           free?'Сменить бесплатно':`Сменить · ${STAR_PRICE.class} ${STI()}`,()=>starsCall('class').then(r=>{if(r)go();}),{title:'Смена класса'});}
       break;}
-    case'pickclass':pickSel=S.cls;classPicker(false);break;
+    case'pickclass':if((CLS_LOCK||(STARS&&STARS.class_lock))&&!isAdmin()){toast('Смена класса закрыта до конца сезона: в конце сезона награда лучшим в каждом классе',null);break;}pickSel=S.cls;classPicker(false);break;
     case'pathpick':{const P=L.pathOf(S.cls,el.dataset.id);if(!P||S.path||S.level<L.pathLv(S.cls))break;S.path=P.id;persist();closeModal();SFX.play('legend');toast(`Путь: ${P.ru}`,SKI[Object.values(P.nodes)[0].icon]);onGearChanged();renderActive();break;}
     case'latereset':{const ids=[...L.lateOf(S.cls,'g'),...L.lateOf(S.cls,'p')];if(!ids.some(id=>S.skills[id]))break;confirmAsk(`Сменить лейт-умения за ${STAR_PRICE.reset} ${STI()}? Очки вернутся, выберешь заново.`,'Сменить',()=>starsCall('reset').then(r=>{if(!r)return;for(const id of ids)delete S.skills[id];persist();onGearChanged();toast('Лейт-умения сброшены, очки возвращены',STAR_ICON);renderActive();}));break;}
     case'late-go':{closeModal();heroView='skills';setTab('hero');setTimeout(()=>{const h=document.querySelector('.lateh');h&&h.scrollIntoView({block:'start',behavior:'smooth'});},200);break;}
@@ -11170,6 +11184,7 @@ document.addEventListener('click',ev=>{
     case'notify':toggleNotify(el);break;
     case'n-post':{const t=($('noticeIn')||{}).value||'';if(!t.trim()){toast('Напиши текст',null);break;}noticePost(t.trim(),+el.dataset.h);break;}
     case'n-clear':noticePost('',1);break;
+    case'clslock':clsLockPost(el.dataset.on==='1');break;
     case'rest-set':{const v=el.dataset.m!=null?+el.dataset.m:parseFloat(String(($('restIn')||{}).value||'').replace(',','.'));restPost(v);break;}
     case'w-one':{const w=(($('wipeWho')||{}).value||'').trim();if(!w){toast('Укажи @ник или id',null);break;}
       confirmAsk(`Сбросить прогресс игрока <b>${esc(w)}</b>? Это не отменить.`,'Сбросить',()=>wipeReq({who:w}),{title:'Сброс игрока'});break;}
@@ -11276,8 +11291,8 @@ addEventListener('resize',desktopFit);
 const ADMIN_IDS=[678418106];
 function isAdmin(){const W=window.Telegram&&window.Telegram.WebApp,u=W&&W.initDataUnsafe&&W.initDataUnsafe.user;return !!(u&&ADMIN_IDS.includes(+u.id));}
 const NOTICE_API=(window.EMBER_API||'/api').replace(/\/$/,'');
-let noticeText='';
-async function noticePoll(){giftTake();try{const r=await fetch(NOTICE_API+'/notice',{cache:'no-store'});if(r.ok){const d=await r.json();noticeText=d.text||'';if(d.rest!=null)setRestMs(d.rest*1000);showNotice();}}catch(e){}}
+let noticeText='',CLS_LOCK=false;   // v317: the owner shut class changes (end-of-season «best of each class»)
+async function noticePoll(){giftTake();try{const r=await fetch(NOTICE_API+'/notice',{cache:'no-store'});if(r.ok){const d=await r.json();noticeText=d.text||'';if(d.rest!=null)setRestMs(d.rest*1000);CLS_LOCK=!!d.cls_lock;showNotice();}}catch(e){}}
 function showNotice(){const el=$('notice');if(!el)return;el.hidden=!noticeText;el.innerHTML=noticeText?`<span class="ft"><span class="tk">📣 ${esc(noticeText)}</span></span>`:'';noticeTick();}
 /* v244: a notice longer than the bar crawls slowly (≈28 px/s) so it can be read to the end, then loops */
 function noticeTick(){const el=$('notice');if(!el||el.hidden)return;const ft=el.querySelector('.ft'),tk=el.querySelector('.tk');if(!ft||!tk)return;
@@ -11434,7 +11449,9 @@ function mbCast(W,f,s,tg,d){
   if(s.kind==='melee')mbHit(W,f,tg,false,SK);
   else if(s.kind==='dash'){if(s.hops>1){f.hops=[];let cur=tg;for(let k=0;k<s.hops;k++){f.hops.push(cur);cur=mbNearOf(W,cur,f,60)||cur;}f.hopT=0;f.hopN=0;f.hopK=SK*0.8;f.dur=s.hops*0.17+0.2;ev.god=1;}else{mbHop(W,f,tg,10,SK);ev.to={x:f.x,y:f.y};}}
   else if(s.kind==='ranged'){const life=Math.max(0.15,d/140);ev.travel=life;W.proj.push({a:f,b:tg,x0:f.x+f.face*8,y0:f.y-16,t:0,life,skill:SK,col:MB_PCOL[f.proj]||MB_PCOL.arcane});}
-  else if(s.kind==='aoe'){const r=s.r||30;let n=0;for(const o of W.f){if(!o.alive||o===f||n>=6)continue;if((o.x-f.x)**2+(o.y-f.y)**2<=r*r){mbHit(W,f,o,false,SK*0.75);n++;}}}
+  else if(s.kind==='aoe'){const r=s.r||30;let n=0;for(const o of W.f){if(!o.alive||o===f||n>=6)continue;if((o.x-f.x)**2+(o.y-f.y)**2<=r*r){mbHit(W,f,o,false,SK*0.75);n++;}}
+    /* v281: a spin or a shockwave cuts the enemy skeletons around as well (before, only fighters were hit) */
+    let m=0;for(const o of W.mins){if(!o.alive||o.own===f||m>=6)continue;if((o.x-f.x)**2+(o.y-f.y)**2<=r*r){mbHit(W,f,o,false,SK*0.75);m++;}}}
   else if(s.kind==='summon'){const mine=W.mins.filter(m=>m.own===f).length,n=Math.max(0,Math.min(s.n||2,4-mine));
     for(let k=0;k<n;k++){const a=W.rnd()*6.28;W.mins.push({skel:1,kind:'skel',own:f,name:f.name,alive:true,hp:1,max:1,tgt:null,x:f.x+Math.cos(a)*14,y:f.y+Math.sin(a)*8,face:f.face,life:s.dur||10,
       spawnT:0.35,state:'spawn',anim:0,hitT:0,hitAnim:0,atkT:0.4,pCrit:0.05,dmgK:0.55,st:{str:0}});}}

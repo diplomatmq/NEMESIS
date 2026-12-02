@@ -720,8 +720,10 @@ def _boss_running(ci):
 
 BOSS_HOURS = ((6, "6 ч"), (12, "12 ч"), (24, "24 ч"), (72, "3 дня"), (168, "7 дней"))
 
-def _boss_menu(chat_id, ci):
-    """The panel: who is in the chat now, or whom to call. Returns (picture, caption, keyboard)."""
+def _boss_menu(chat_id, ci, owner=None):
+    """The panel: who is in the chat now, or whom to call. Returns (picture, caption, keyboard).
+    v280: the panel belongs to whoever opened it (owner = {"u", "a", "n"}): an admin's panel is pressed by that admin only,
+    a player's panel by that player and the admins; calling the boss is still the admins' alone."""
     with db_lock:
         left = _boss_running(ci)
         key = raid_boss_of(ci, -1) if left else ""
@@ -733,8 +735,15 @@ def _boss_menu(chat_id, ci):
     rows = [bt[i:i + 2] for i in range(0, len(bt), 2)]
     if req_off(chat_id):
         rows.append([{"text": "🔔 Разрешить запросы игроков", "callback_data": "bs:on"}])
+    if owner and owner.get("a"):
+        who = f"Меню открыл админ {html_esc(owner.get('n') or '')} — выбирает только он."
+    elif owner:
+        who = (f"Меню открыл {html_esc(owner.get('n') or '')}: выбрать босса может он или админ, призывает — админ чата. "
+               "Если ты не админ — нажми на босса, и я позову админов.")
+    else:
+        who = "Призывает админ чата. Если ты не админ — нажми на босса, и я позову админов."
     return ("menu", "👹 <b>Кого призываем в чат?</b>\n\nБосс бессмертен: весь чат бьёт его наперегонки, у каждого 3 попытки в день. "
-                    "В конце бот покажет лучших.\n\nПризывает админ чата. Если ты не админ — нажми на босса, и я позову админов.",
+                    "В конце бот покажет лучших.\n\n" + who,
             {"inline_keyboard": rows})
 
 def _time_rows(b):
@@ -743,20 +752,27 @@ def _time_rows(b):
             [{"text": "← Назад", "callback_data": "bs:back"}]]
 
 _panel_mid = {}
-def send_panel(chat_id, ci):
-    card, cap, kb = _boss_menu(chat_id, ci)
+def _own_key(chat_id, mid):
+    return f"bsown:{chat_id}:{mid}"
+
+def send_panel(chat_id, ci, owner=None):
+    card, cap, kb = _boss_menu(chat_id, ci, owner)
     old = _panel_mid.pop(chat_id, None)
     if old:
         tg_try("deleteMessage", chat_id=chat_id, message_id=old)
+        _kv(_own_key(chat_id, old), delete=True)
     r = tg_try("sendPhoto", chat_id=chat_id, photo=bot_card(card), caption=cap, parse_mode="HTML", reply_markup=kb)
     if not r.get("ok"):
         r = tg_try("sendMessage", chat_id=chat_id, text=cap, parse_mode="HTML", reply_markup=kb)
     mid = (r.get("result") or {}).get("message_id")
     if mid:
         _panel_mid[chat_id] = mid
+        if owner:
+            _kv(_own_key(chat_id, mid), owner)
 
 def panel_edit(chat_id, mid, card, cap, kb):
-    """Turn the panel into another picture and buttons; an old text-only panel is replaced by a new one."""
+    """Turn the panel into another picture and buttons; an old text-only panel is replaced by a new one.
+    The panel's owner moves with it to the new message."""
     r = tg_try("editMessageMedia", chat_id=chat_id, message_id=mid, reply_markup=kb,
                media={"type": "photo", "media": bot_card(card), "caption": cap, "parse_mode": "HTML"})
     if r.get("ok") or "not modified" in str(r.get("description", "")):
@@ -764,7 +780,15 @@ def panel_edit(chat_id, mid, card, cap, kb):
     tg_try("deleteMessage", chat_id=chat_id, message_id=mid)
     r = tg_try("sendPhoto", chat_id=chat_id, photo=bot_card(card), caption=cap, parse_mode="HTML", reply_markup=kb)
     if not r.get("ok"):
-        tg_try("sendMessage", chat_id=chat_id, text=cap, parse_mode="HTML", reply_markup=kb)
+        r = tg_try("sendMessage", chat_id=chat_id, text=cap, parse_mode="HTML", reply_markup=kb)
+    new = (r.get("result") or {}).get("message_id")
+    own = _kv(_own_key(chat_id, mid))
+    if own:
+        _kv(_own_key(chat_id, mid), delete=True)
+        if new:
+            _kv(_own_key(chat_id, new), own)
+    if new and _panel_mid.get(chat_id) == mid:
+        _panel_mid[chat_id] = new
 
 def _can_pin(chat_id):
     try:
@@ -897,7 +921,8 @@ def boss_command(msg):
     chat, frm = msg["chat"], msg.get("from") or {}
     chat_id, ci = chat["id"], "g" + str(chat["id"])
     words = [w.lower() for w in (msg.get("text") or "").split()[1:] if w.lower() not in ("boss", "raid")]
-    if words and _is_chat_admin(chat_id, frm.get("id")):
+    adm = _is_chat_admin(chat_id, frm.get("id"))
+    if words and adm:
         if any(w in ("стоп", "stop", "конец", "end") for w in words):
             with db_lock:
                 run = db.execute("SELECT 1 FROM raid_events WHERE ci=? AND closed=0", (ci,)).fetchone()
@@ -913,11 +938,11 @@ def boss_command(msg):
                     boss = next((k for k, v in RAID_BOSSES.items() if any(w.startswith(x) for x in v[2])), boss)
             if start_event(chat, frm, boss or "rnd", hours):
                 return
-    gap = 20 if _is_chat_admin(chat_id, frm.get("id")) else 600   # anyone may open the panel, but not flood the chat with it
+    gap = 20 if adm else 600   # anyone may open the panel, but not flood the chat with it
     if time.time() - _panel_at.get(chat_id, 0) < gap:
         return
     _panel_at[chat_id] = time.time()
-    send_panel(chat_id, ci)
+    send_panel(chat_id, ci, {"u": frm.get("id"), "a": 1 if adm else 0, "n": display_name(frm)[:40]})
 
 def boss_callback(cq):
     """The buttons of the panel: bs:b:<boss> → the time, bs:t:<boss>:<hours> → the boss comes, bs:stop, bs:back."""
@@ -925,7 +950,15 @@ def boss_callback(cq):
     chat, frm = m.get("chat") or {}, cq.get("from") or {}
     chat_id, mid, ci = chat.get("id"), m.get("message_id"), "g" + str(chat.get("id"))
     parts = (cq.get("data") or "").split(":")
-    if not _is_chat_admin(chat_id, frm.get("id")):
+    adm = _is_chat_admin(chat_id, frm.get("id"))
+    own = _kv(_own_key(chat_id, mid)) if chat_id and mid else None
+    if own and frm.get("id") != own.get("u") and (own.get("a") or not adm):
+        nm = own.get("n") or "другой игрок"
+        line = (f"Это меню открыл админ {nm} — выбирает только он. Своё меню: /boss" if own.get("a")
+                else f"Это меню открыл {nm}: выбрать босса может он или админ. Своё меню: /boss")
+        tg_try("answerCallbackQuery", callback_query_id=cq["id"], text=line[:200], show_alert=True)
+        return
+    if not adm:
         if parts[1] in ("b", "t"):
             line = ask_admins(chat_id, frm, parts[2] if len(parts) > 2 else "rnd")
         else:
@@ -940,7 +973,7 @@ def boss_callback(cq):
     if parts[1] == "on":
         _kv(f"bsoff:{chat_id}", delete=True)
         tg_try("answerCallbackQuery", callback_query_id=cq["id"], text="Игроки снова могут просить босса")
-        card, cap, kb = _boss_menu(chat_id, ci)
+        card, cap, kb = _boss_menu(chat_id, ci, own)
         panel_edit(chat_id, mid, card, cap, kb)
         return
     if parts[1] == "b":
@@ -954,16 +987,18 @@ def boss_callback(cq):
         ok = start_event(chat, frm, parts[2], hours)
         tg_try("answerCallbackQuery", callback_query_id=cq["id"], text="Босс призван!" if ok else "Босс уже в чате")
         tg_try("deleteMessage", chat_id=chat_id, message_id=mid)
+        _kv(_own_key(chat_id, mid), delete=True)
         if not ok:
             send_panel(chat_id, ci)
         return
     if parts[1] == "stop":
         tg_try("answerCallbackQuery", callback_query_id=cq["id"], text="Босс уходит")
         tg_try("deleteMessage", chat_id=chat_id, message_id=mid)
+        _kv(_own_key(chat_id, mid), delete=True)
         close_event(ci)
         return
     tg_try("answerCallbackQuery", callback_query_id=cq["id"])
-    card, cap, kb = _boss_menu(chat_id, ci)
+    card, cap, kb = _boss_menu(chat_id, ci, own)
     panel_edit(chat_id, mid, card, cap, kb)
 
 def bot_joined(msg):
@@ -997,17 +1032,33 @@ def rest_seconds():
     except (ValueError, TypeError):
         return REST_DEFAULT
 
+def cls_locked():
+    """v317: the owner can shut class changes for everyone (an end-of-season «best of each class» needs fixed classes)"""
+    r = db.execute("SELECT v FROM kv WHERE k='cls_lock'").fetchone()
+    return bool(r and r[0] == "1")
+
+def cls_lock_set(user, body):
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    on = bool(body.get("on"))
+    with db_lock:
+        db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES('cls_lock', ?)", ("1" if on else "0",))
+        db.commit()
+    log.info("class change %s by %s", "LOCKED" if on else "open", user["id"])
+    return 200, {"ok": True, "on": on}
+
 def notice_get():
     with db_lock:
         r = db.execute("SELECT v FROM kv WHERE k='notice'").fetchone()
         rest = rest_seconds()
+        lock = cls_locked()
     try:
         n = json.loads(r[0]) if r else None
     except ValueError:
         n = None
     if not n or n.get("until", 0) < time.time():
-        return 200, {"text": "", "rest": rest}
-    return 200, {"text": n.get("text", ""), "ts": n.get("ts", 0), "rest": rest}
+        return 200, {"text": "", "rest": rest, "cls_lock": lock}
+    return 200, {"text": n.get("text", ""), "ts": n.get("ts", 0), "rest": rest, "cls_lock": lock}
 
 def rest_cfg_set(user, body):
     if user["id"] not in ADMIN_IDS:
@@ -3000,7 +3051,7 @@ db.commit()
 def _stars_state(uid):
     r = db.execute("SELECT stars, skips, class_changes, autofarm FROM players WHERE id=?", (uid,)).fetchone() or (0, 0, 0, 0)
     return {"balance": r[0] or 0, "skips": r[1] or 0, "class_free": (r[2] or 0) == 0, "autofarm": bool(r[3]), "prices": PRICE,
-            "packs": list(STAR_PACKS), "test": _stars_test(), "free_reset": _free_reset(uid)}
+            "packs": list(STAR_PACKS), "test": _stars_test(), "free_reset": _free_reset(uid), "class_lock": cls_locked()}
 
 def _free_reset(uid):
     r = db.execute("SELECT v FROM kv WHERE k=?", (f"rstfree:{uid}",)).fetchone()
@@ -3244,6 +3295,8 @@ def stars_buy(user, body):
             n = as_int(body.get("n"), 1, 100)
             cost = n
         elif item == "class":
+            if cls_locked() and uid not in ADMIN_IDS:
+                return 200, dict(_stars_state(uid), ok=False, reason="cls_lock")
             cost = 0 if (r[2] or 0) == 0 else PRICE["class"]
         elif item == "reset":
             # «Умения» and «Мастерство» are reset apart; after a paid one the other is free for a day, once
@@ -5765,6 +5818,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/quests/channel": lambda: quest_channel(u),
             "/api/admin/notice": lambda: notice_set(u, body),
             "/api/admin/rest": lambda: rest_cfg_set(u, body),
+            "/api/admin/clslock": lambda: cls_lock_set(u, body),
             "/api/admin/wipe": lambda: admin_wipe(u, body),
             "/api/admin/skips": lambda: admin_skips(u, body),
             "/api/admin/season": lambda: season_set(u, body),
