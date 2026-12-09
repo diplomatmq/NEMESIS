@@ -28,7 +28,7 @@ export class PayoutService {
        GROUP BY recipient`
     );
     const totals: PayoutTotals = { soun: 0, egor: 0 };
-    for (const row of result.rows) {
+    for (const row of result.rows as Array<{ recipient: string; total: string }>) {
       if (row.recipient === 'soun' || row.recipient === 'egor') {
         totals[row.recipient] = Number(row.total);
       }
