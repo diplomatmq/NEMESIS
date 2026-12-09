@@ -6,6 +6,7 @@ import { formatBossIcon } from '../../game/BossSystem';
 import { seasonService } from '../../game/SeasonService';
 import { slotMachineService } from '../../game/SlotMachineService';
 import { referralService } from '../../game/ReferralService';
+import { payoutService } from '../../game/PayoutService';
 import { chatGameService } from '../../game/ChatGameService';
 import { UserModel } from '../../database/models/User';
 
@@ -47,8 +48,12 @@ export async function handleDbStats(ctx: Context) {
     const partnerDueTotal = partners.reduce((sum, p) => sum + p.due, 0);
 
     const remainder = Math.max(0, stats.totalStars - referralObligations - partnerEarnedTotal);
-    const sounShare = Math.floor(remainder * 0.75);
-    const egorShare = Math.floor(remainder * 0.25);
+
+    // Stars already withdrawn by each owner are deducted from their share, so the
+    // reported amount is what is still left to pay out ("списано" once withdrawn).
+    const payouts = await payoutService.getTotals();
+    const sounShare = Math.max(0, Math.floor(remainder * 0.75) - payouts.soun);
+    const egorShare = Math.max(0, Math.floor(remainder * 0.25) - payouts.egor);
 
     let message =
       `📊 **Статистика базы данных**\n\n` +
@@ -59,8 +64,8 @@ export async function handleDbStats(ctx: Context) {
       `   └ Чат-игра: ${stats.chatStars} ⭐\n` +
       `   └ Мини-приложение: ${stats.appStars} ⭐\n\n` +
       `${ce(CUSTOM_EMOJI.gold, '💰')} **Распределение:**\n` +
-      `• Доля Soun: **${sounShare}** ⭐ (75%)\n` +
-      `• Доля Егор: **${egorShare}** ⭐ (25%)`;
+      `• Доля Soun: **${sounShare}** ⭐ (75%, списано ${payouts.soun} ⭐)\n` +
+      `• Доля Егор: **${egorShare}** ⭐ (25%, списано ${payouts.egor} ⭐)`;
 
     if (partners.length > 0) {
       message += `\n\n🤝 **Партнёры** (заработано: ${partnerEarnedTotal} ⭐, к выводу: ${partnerDueTotal} ⭐):\n`;
