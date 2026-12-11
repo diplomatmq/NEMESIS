@@ -794,6 +794,9 @@ h2 small{font-size:11px;letter-spacing:.06em;color:var(--dim);text-transform:non
 .pz .pzpic img{width:100%;height:auto}
 .pzpic small{font-size:10px;line-height:1.15;color:#2a1a10;overflow-wrap:anywhere}
 .spmore{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:5px;margin-top:6px}
+.spmore:not(.open){display:none}   /* v377: places 4+ fold under a bar */
+.spmbtn{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:6px;padding:6px 8px;background:#2a1f2e;color:#e8d6a8;font:inherit;font-size:12px;border:0;box-shadow:inset 0 0 0 2px #000,inset 0 0 0 3px #6a5030;cursor:pointer}
+.spmbtn i{font-style:normal;display:inline-block;transition:transform .15s}.spmbtn.open i{transform:rotate(180deg)}
 .pzm{display:flex;flex-direction:column;align-items:center;text-align:center;gap:3px;padding:5px 6px;background:#2a1f2e;box-shadow:inset 0 0 0 2px #000,inset 0 0 0 3px #6a5030;min-width:0}
 .pzm b{font-family:var(--f-disp);font-size:11px;color:#e8c27a;white-space:nowrap}.pzm span{font-size:11px;color:var(--text);overflow-wrap:break-word;min-width:0;max-width:100%}
 .pzm .pzfr{max-width:52px;padding:3px}.pzm .pzpic small{color:var(--text)}
@@ -2113,20 +2116,37 @@ const Logic = (() => {
   const KIT_LIST=['barrel_lying','barrels','shrooms','stones','box','bones','sword','junk','grave','anvil','pack','boots','chair','chest','cloth','flower','bowl','skull1','skull2','crate_skel'];
   const KIT_WH={barrel_lying:[21,17],barrels:[26,25],shrooms:[16,10],stones:[30,15],box:[20,18],bones:[25,19],sword:[25,15],junk:[38,35],grave:[19,17],anvil:[17,13],pack:[21,11],boots:[19,13],chair:[15,24],chest:[19,17],cloth:[30,16],flower:[15,16],bowl:[22,16],skull1:[14,9],skull2:[15,10],crate_skel:[26,28]};
   const PROP_DX=8,PROP_DY=32;   // the hall picture (160×160) sits at fight x+8, y+FY+2 (FY 30 in the game)
-  function roomProps(room,t){
-    const rng=mulberry32(room*9173+11),Rn=(a,z)=>a+Math.floor(rng()*(z-a+1));
-    const spots=[[Rn(24,32),Rn(58,64)],[Rn(128,136),Rn(58,64)],[Rn(40,54),Rn(48,52)],[Rn(106,120),Rn(48,52)],[Rn(24,30),Rn(84,98)],[Rn(130,136),Rn(84,98)],[Rn(26,36),Rn(126,132)],[Rn(124,134),Rn(126,132)]];
-    const n=t==='b'?Rn(2,3):Rn(2,4),used={},out=[];
-    for(let i=0;i<n&&spots.length;i++){const sp=spots.splice(Math.floor(rng()*spots.length),1)[0];let nm;do{nm=KIT_LIST[Math.floor(rng()*KIT_LIST.length)];}while(used[nm]);used[nm]=1;rng();
-      const [w,h]=KIT_WH[nm],x0=Math.round(sp[0]-w/2)-PROP_DX,y1=sp[1]-PROP_DY,dep=Math.max(4,Math.min(9,h*0.4)),m=Math.round(w*0.1);
-      out.push({nm,x0:x0+m,x1:x0+w-m,y0:y1-dep,y1:y1-1});}
+  /* v377: the big props stand in the CORNERS (2–3, a boss hall 2), the top corners take only low ones (the top wall and its torches stay clear);
+     the artist's small things (предметы_2, FILL_WH) are solid too now: 0–1 standing one by a side wall, 1–2 flat ones on the floor's edges —
+     never in the middle, where the fight goes and where the chest drops (hall 80,78) and the hero walks to it. One list, the same here and in the hall picture. */
+  const FILL_WH={cage:[33,35],bottles:[21,24],axe:[19,23],cauldron:[18,22],totem:[20,21],barrel2:[21,20],keys:[17,20],jug:[32,20],ingots:[28,20],shackles:[26,18],pickaxe:[27,18],club:[43,16],crystals:[19,16],sack:[18,16],shield:[32,16],dog:[16,15],bullskull:[23,15],trap:[23,14],voodoo:[15,13],hook:[15,13],lamp:[20,13],vial:[11,13],book2:[21,11],ribs:[19,11],candle:[10,11],scroll:[21,11],book:[13,10],quiver:[22,8]};
+  const FILL_TALL=['cage','barrel2','cauldron','totem','bottles','crystals','axe'],FILL_FLAT=Object.keys(FILL_WH).filter(k=>!FILL_TALL.includes(k));
+  function roomLayout(room,t){   // hall coordinates: x — the middle, y — the feet
+    const rng=mulberry32(room*9173+11),Rn=(a,z)=>a+Math.floor(rng()*(z-a+1)),out=[],box=[];
+    const free=B=>box.every(T=>B[2]<T[0]||B[0]>T[2]||B[3]<T[1]||B[1]>T[3]);
+    const add=(nm,x,y,w,h,flip,fill)=>{out.push({nm,x,y,w,h,flip,fill});box.push([x-w/2-3,y-h-2,x+w/2+3,y+3]);};
+    const corners=[[Rn(26,32),Rn(58,62),1],[Rn(128,134),Rn(58,62),1],[Rn(26,34),Rn(124,130),0],[Rn(126,134),Rn(124,130),0]];
+    const n=t==='b'?2:Rn(2,3),used={};
+    for(let i=0;i<n&&corners.length;i++){const sp=corners.splice(Math.floor(rng()*corners.length),1)[0];let nm,g=0;
+      do{nm=KIT_LIST[Math.floor(rng()*KIT_LIST.length)];}while((used[nm]||sp[2]&&KIT_WH[nm][1]>22)&&++g<60);used[nm]=1;
+      const [w,h]=KIT_WH[nm];add(nm,sp[0]+(sp[0]<80?Math.max(0,Math.round(w/2)-10):-Math.max(0,Math.round(w/2)-10)),sp[1],w,h,rng()<0.5,0);}
+    const r2=mulberry32(room*7919+5),R2=(a,z)=>a+Math.floor(r2()*(z-a+1)),pick=L0=>{let nm,g=0;do{nm=L0[Math.floor(r2()*L0.length)];}while(used[nm]&&++g<20);used[nm]=1;return nm;};
+    const mid=[50,60,110,112];   // the fight's middle, the chest and the way to it — nothing there
+    if(t!=='b'&&r2()<0.7){const nm=pick(FILL_TALL),[w,h]=FILL_WH[nm],left=r2()<0.5,x=left?R2(24,30)+Math.round(w/2):R2(130,136)-Math.round(w/2),y=R2(84,100);
+      if(free([x-w/2-3,y-h-2,x+w/2+3,y+3]))add(nm,x,y,w,h,r2()<0.5,1);}
+    const nF=t==='b'?R2(0,1):R2(1,2);
+    for(let i=0,g=0;i<nF&&g<40;g++){const nm=pick(FILL_FLAT),[w,h]=FILL_WH[nm],x=R2(24+Math.ceil(w/2),136-Math.ceil(w/2)),y=R2(64,128),B=[x-w/2-3,y-h-2,x+w/2+3,y+3];
+      if(!free(B)||!(B[2]<mid[0]||B[0]>mid[2]||B[3]<mid[1]||B[1]>mid[3])){used[nm]=0;continue;}add(nm,x,y,w,h,r2()<0.5,1);i++;}
     return out;}
+  function roomProps(room,t){   // the solid feet of all of them, in fight coordinates
+    return roomLayout(room,t).map(({nm,x,y,w,h})=>{const x0=Math.round(x-w/2)-PROP_DX,y1=y-PROP_DY,dep=Math.max(3,Math.min(9,h*0.4)),m=Math.round(w*0.1);
+      return {nm,x0:x0+m,x1:x0+w-m,y0:y1-dep,y1:y1-1};});}
   const FLY_T={bat:1,ghost:1};
   const bodyR=b=>b===undefined?6:(b.r||6)*0.85;
   const isFly=b=>!!(b&&b.type&&FLY_T[b.type])||b&&b.kind==='bat';
   function fightProps(f){if(f.props===undefined)f.props=(f.duel||f.gr||f.wb||f.raid||f.box||!f.room)?[]:roomProps(f.room,f.boss||isBossRoom(f.room)?'b':f.rtype==='elite'?'e':'n');return f.props;}
   function hitsProp(f,x,y,r){for(const R of fightProps(f))if(x>R.x0-r&&x<R.x1+r&&y>R.y0-r&&y<R.y1+r)return true;return false;}
-  function outOfProp(f,b){if(isFly(b))return;const r=bodyR(b);for(const R of fightProps(f)){const cx=Math.max(R.x0,Math.min(R.x1,b.x)),cy=Math.max(R.y0,Math.min(R.y1,b.y)),dx=b.x-cx,dy=b.y-cy,d=Math.hypot(dx,dy);
+  function outOfProp(f,b){if(isFly(b)||b._ghost>0)return;const r=bodyR(b);for(const R of fightProps(f)){const cx=Math.max(R.x0,Math.min(R.x1,b.x)),cy=Math.max(R.y0,Math.min(R.y1,b.y)),dx=b.x-cx,dy=b.y-cy,d=Math.hypot(dx,dy);
       if(d>=r)continue;if(d>0.01){b.x=cx+dx/d*r;b.y=cy+dy/d*r;continue;}
       const l=b.x-R.x0,rt=R.x1-b.x,tp=b.y-R.y0,bt=R.y1-b.y,m=Math.min(l,rt,tp,bt);
       if(m===l)b.x=R.x0-r;else if(m===rt)b.x=R.x1+r;else if(m===tp)b.y=R.y0-r;else b.y=R.y1+r;}}
@@ -2134,8 +2154,12 @@ const Logic = (() => {
   // a step of `step` px towards (ux,uy), round whatever stands in the way; `tg` is where he is going (never an obstacle)
   function steerMove(f,b,ux,uy,step,tg){if(!(step>0))return;
     const r=bodyR(b),fly=isFly(b),look=Math.max(step,r*0.6+3),sol=standers(f).filter(o=>o!==b&&o!==tg&&(o.kind==='totem'||o.rival||o.grB||(o.state!=='move'&&o.state!=='run')));
-    const free=(x,y)=>{if(!fly&&hitsProp(f,x,y,r))return false;for(const o of sol){const rr=r+bodyR(o);if((o.x-x)**2+(o.y-y)**2<rr*rr)return false;}return true;};
+    const free=(x,y)=>{if(!fly&&!(b._ghost>0)&&hitsProp(f,x,y,r))return false;for(const o of sol){const rr=r+bodyR(o);if((o.x-x)**2+(o.y-y)**2<rr*rr)return false;}return true;};
     const a0=Math.atan2(uy,ux),sd=b.sd||1;
+    /* v377: nobody stays stuck behind a prop (a big boss could not get round a barrel to a hero pressed to it): if the way to the target
+       has not got shorter for ~1.5 s of walking, he slips past the props for ~1.2 s (bodies still push apart as before) */
+    if(tg){const d=Math.hypot(tg.x-b.x,tg.y-b.y);if(b._tg!==tg||b._bd===undefined||d<b._bd-1){b._tg=tg;b._bd=d;b._stk=0;}else if(++b._stk>30){b._ghost=24;b._stk=0;b._bd=d;}}
+    if(b._ghost>0)b._ghost--;
     for(const da of [0,0.5,-0.5,1,-1,1.5,-1.5,2.1,-2.1]){const a=a0+da*sd,vx=Math.cos(a),vy=Math.sin(a);
       if(free(b.x+vx*look,b.y+vy*look)){if(da<0)b.sd=-sd;b.x+=vx*step;b.y+=vy*step;return;}}
     b.x+=ux*step*0.25;b.y+=uy*step*0.25;}
@@ -3168,7 +3192,7 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
   const raidTryDmg=room=>{const r=Math.max(1,room);return Math.round(curve(r-1,0.24,0.006)*(500+4*r));};
   return {capFx,SIGS,farmQuality,raidTryDmg,mulberry32,clamp,RARITIES,BOSS_TABLE,SHOP_TABLE,SLOTS,SLOT_RU,STAT_ORDER,STAT_INFO,TEMPLATES,TMAP,ENEMIES,
     M_CAP,mUnc,mCap,CLASSES,CLASS_ORDER,CLASS_PICK,SKILLS,SKMAP,classSkills,skillPoints,skillSpent,makeItem,rollRarity,sellPrice,buyPrice,itemScore,itemPower,fmtStat,xpNeed,levelBase,heroStats,grantXp,
-    MEL,KEL,CASTERS,CLASS_TRAIT,PCURVE,pcurve,FQ,normItem,pityK,statLimit,roomProps,fightProps,PATHS,PATH_LV,pathLv,pathOf,LATE_SK,LATE_LV,LATE_REQ,lateCap,lateOf,lateLvl,fxText,modVal,SETS,MODS,CLASS_ALL,dismantle,FORGE_TIERS,forgeCost,forgeItem,UP_MAX,upgradeCost,upgradeItem,downgradeItem,reforgeCost,reforgeItem,enchantCost,enchantItem,lockUnique,shopTable,fusePlan,fuseRoll,dropTable,isEliteFloor,BOSS_LUCK,ELITE_TABLE,
+    MEL,KEL,CASTERS,CLASS_TRAIT,PCURVE,pcurve,FQ,normItem,pityK,statLimit,roomProps,roomLayout,fightProps,PATHS,PATH_LV,pathLv,pathOf,LATE_SK,LATE_LV,LATE_REQ,lateCap,lateOf,lateLvl,fxText,modVal,SETS,MODS,CLASS_ALL,dismantle,FORGE_TIERS,forgeCost,forgeItem,UP_MAX,upgradeCost,upgradeItem,downgradeItem,reforgeCost,reforgeItem,enchantCost,enchantItem,lockUnique,shopTable,fusePlan,fuseRoll,dropTable,isEliteFloor,BOSS_LUCK,ELITE_TABLE,
     isBossRoom,bossTypeFor,roomMult,hasteOf,HASTE,roomSpawns,roomType,ROOM_TYPES,TYPE_ORDER,rateRoom,budgetFor,createFight,stepFight,rollRewards,RAID_BOSSES,raidRot,duelFight,duelStart,duelStep,duelK,grLevels,grFor,grWin,grLo,grHi,grEff,grIsBoss,grRoom,grType,grBoss,grStart,grStep,grFight,grRewards,mbKit,mbRoomsHero,mbRoomsRun,WB_LO,WB_HI,WB_MIN,WB_MAX,WB_AW,WB_AH,wbLevels,wbFor,wbType,wbStart,wbFight,wbRewards,grOff,GR_AW,GR_AH,GR_T,GR_ENR,GR_ENR2,GR_HP,duelHero,duelPower,DUEL_K,DUEL_HP,FLOOR_W,FLOOR_H,HERO_X,HERO_Y};
 })();
 </script>
@@ -6097,29 +6121,14 @@ function kitPaint(room,k,t,open,sep){
   else{kitPut(b,'door_'+t+'1');if(!open)kitPut(b,'door_'+t+'2');kitPut(b,t+'_'+k+'_top');}
   kitPut(b,t+'_'+k+'_side');
   kitPut(b,'tl_'+t);                                   // the torches where the artist put them
-  // 2–4 props along the walls (bottom-centre spots), never in the middle where the fight goes
-  const spots=[[Rn(24,32),Rn(58,64)],[Rn(128,136),Rn(58,64)],[Rn(40,54),Rn(48,52)],[Rn(106,120),Rn(48,52)],[Rn(24,30),Rn(84,98)],[Rn(130,136),Rn(84,98)],[Rn(26,36),Rn(126,132)],[Rn(124,134),Rn(126,132)]];
-  const n=t==='b'?Rn(2,3):Rn(2,4),used={};
-  for(let i=0;i<n&&spots.length;i++){const sp=spots.splice(Math.floor(rng()*spots.length),1)[0];let nm;do{nm=KIT_ITEMS[Math.floor(rng()*KIT_ITEMS.length)];}while(used[nm]);used[nm]=1;
-    const r=ROOMKIT['it_'+nm];if(window.__propDbg)(window.__kitBox=window.__kitBox||{})[room+'_'+nm]=[Math.round(sp[0]-r[2]/2),sp[1]-r[3],r[2],r[3]];const flip=rng()<0.5;
-    if(sep){const pc=mk(r[2],r[3]),pq=ctx2(pc);kitPut(pq,'it_'+nm,0,0,flip);pq.globalCompositeOperation='overlay';pq.fillStyle=KIT_OV[k];pq.fillRect(0,0,r[2],r[3]);pq.globalCompositeOperation='destination-in';kitPut(pq,'it_'+nm,0,0,flip);
-      (c.items=c.items||[]).push({spr:pc,x:Math.round(sp[0]-r[2]/2),y:sp[1]-r[3],foot:sp[1]});}
-    else kitPut(b,'it_'+nm,Math.round(sp[0]-r[2]/2),sp[1]-r[3],flip);
-    (b._big=b._big||[]).push(sp);}
-  if(FILL_IMG){   // v375: the small things — their own dice, so the big props (and the fights' solid ones) stay where they were
-    const r2=L.mulberry32(room*7919+5),R2=(a,z)=>a+Math.floor(r2()*(z-a+1)),taken=(b._big||[]).map(p=>[p[0]-14,p[1]-24,p[0]+14,p[1]+2]),used={};   // boxes [x0,y0,x1,y1] already on the floor
-    const pick=L0=>{let nm,g=0;do{nm=L0[Math.floor(r2()*L0.length)];}while(used[nm]&&++g<20);used[nm]=1;return nm;};
-    const box=(nm,x,y)=>{const r=FILL_R[nm];return [x-r[2]/2-3,y-r[3]-2,x+r[2]/2+3,y+3];},free=B=>taken.every(T=>B[2]<T[0]||B[0]>T[2]||B[3]<T[1]||B[1]>T[3]);
-    const put=(nm,x,y,flip,stand)=>{const r=FILL_R[nm],X=Math.round(x-r[2]/2),Y=y-r[3];taken.push(box(nm,x,y));
-      if(sep&&stand){const pc=mk(r[2],r[3]),pq=ctx2(pc);fillPut(pq,nm,0,0,flip);pq.globalCompositeOperation='overlay';pq.fillStyle=KIT_OV[k];pq.fillRect(0,0,r[2],r[3]);pq.globalCompositeOperation='destination-in';fillPut(pq,nm,0,0,flip);
-        (c.items=c.items||[]).push({spr:pc,x:X,y:Y,foot:y});}
-      else fillPut(b,nm,X,Y,flip);};
-    // standing things by the walls (where the big props did not go)
-    const nT=t==='b'?R2(0,1):R2(1,2),wall=spots.slice();
-    for(let i=0;i<nT&&wall.length;i++){const sp=wall.splice(Math.floor(r2()*wall.length),1)[0],nm=pick(FILL_TALL),x=sp[0]+R2(-4,4),y=Math.max(sp[1]+R2(-2,2),40+FILL_R[nm][3]);if(free(box(nm,x,y)))put(nm,x,y,r2()<0.5,1);}
-    // flat things lying about the floor
-    const nF=t==='b'?R2(1,2):R2(2,4);
-    for(let i=0,g=0;i<nF&&g<40;g++){const nm=pick(FILL_FLAT),w=FILL_R[nm][2],x=R2(26+w/2,134-w/2),y=R2(58,126);if(!free(box(nm,x,y))){used[nm]=0;continue;}put(nm,x,y,r2()<0.5,0);i++;}}
+  // v377: big props in the corners and the small things — all from L.roomLayout (the same list the fight bumps into)
+  for(const P0 of L.roomLayout(room,t)){const {nm,x,y,flip,fill}=P0;
+    const r=fill?FILL_R[nm]:ROOMKIT['it_'+nm];if(!r||(fill&&!FILL_IMG))continue;const X=Math.round(x-r[2]/2),Y=y-r[3];
+    const put=(q,xx,yy)=>fill?fillPut(q,nm,xx,yy,flip):kitPut(q,'it_'+nm,xx,yy,flip);
+    if(window.__propDbg)(window.__kitBox=window.__kitBox||{})[room+'_'+nm]=[X,Y,r[2],r[3]];
+    if(sep&&(!fill||FILL_TALL.includes(nm))){const pc=mk(r[2],r[3]),pq=ctx2(pc);put(pq,0,0);pq.globalCompositeOperation='overlay';pq.fillStyle=KIT_OV[k];pq.fillRect(0,0,r[2],r[3]);pq.globalCompositeOperation='destination-in';put(pq,0,0);
+      (c.items=c.items||[]).push({spr:pc,x:X,y:Y,foot:y});}
+    else put(b,X,Y);}
   kitPut(b,t+'_'+k+'_bot');
   b.globalCompositeOperation='overlay';b.fillStyle=KIT_OV[k];b.fillRect(0,0,160,160);b.globalCompositeOperation='source-over';
   return c;}
@@ -6149,6 +6158,7 @@ function wbHallPaint(b0,front){const k=KIT_HALL[artIndex(b0)]||'g',v=1+(b0*7)%5,
 const wbHallTips=()=>KIT_TIPS.b.map(([x,y])=>[x+(x>=80?WBH_DX:0),y+(y>=70?WBH_DY:0)]);
 /* v291: the hall's bottom wall again, alone, drawn over the fighters — so whoever steps down to it goes behind it, not over it */
 function kitFront(k,t){const c=mk(160,160),b=ctx2(c);kitPut(b,t+'_'+k+'_bot');
+  {const r=ROOMKIT['tl_'+t];if(r){const cut=34-r[5];if(cut<r[3])b.drawImage(KIT_IMG,r[0],r[1]+Math.max(0,cut),r[2],r[3]-Math.max(0,cut),r[4],r[5]+Math.max(0,cut),r[2],r[3]-Math.max(0,cut));}}   // v377: the side walls' torches over everyone (the top wall's stay behind)
   const m=mk(160,160),q=ctx2(m);q.drawImage(c,0,0);q.globalCompositeOperation='overlay';q.fillStyle=KIT_OV[k];q.fillRect(0,0,160,160);q.globalCompositeOperation='destination-in';q.drawImage(c,0,0);return m;}
 function buildKitRoom(room,i,k){
   const boss=L.isBossRoom(room),o=curOpts(),elite=!boss&&(o&&o.type?o.type==='elite':(room%10===0&&room%50!==0)),t=boss?'b':elite?'e':'n';
@@ -6172,8 +6182,9 @@ function kitFlames(t,k){const P=KIT_FLPAL[t];return KIT_FL.map(rows=>{const c=mk
   rows.forEach((r,y)=>{for(let x=0;x<7;x++){const ch=r[x];if(ch==='.')continue;q.fillStyle=P[ch];q.fillRect(x,y,1,1);}});
   // the same «overlay» colour as the hall, kept inside the flame's own pixels
   const m=mk(7,8),mq=ctx2(m);mq.drawImage(c,0,0);mq.globalCompositeOperation='overlay';mq.fillStyle=KIT_OV[k];mq.fillRect(0,0,7,8);mq.globalCompositeOperation='destination-in';mq.drawImage(c,0,0);return m;});}
-function drawKitFlames(t){const R=SC.room;if(!R||!R.kit||!R.kit.fl)return;const F=R.kit.fl;
-  R.kit.tips.forEach(([x,y],i)=>{const f=KIT_FL_SEQ[(Math.floor(t*9+i*3.7)+i*5)%KIT_FL_SEQ.length];g.drawImage(F[f],x-4,y-5);
+function drawKitFlames(t,front){const R=SC.room;if(!R||!R.kit||!R.kit.fl)return;const F=R.kit.fl;
+  R.kit.tips.forEach(([x,y],i)=>{if((i>=2)!==!!front)return;   // v377: the top wall's two behind everyone, the side ones over everyone
+const f=KIT_FL_SEQ[(Math.floor(t*9+i*3.7)+i*5)%KIT_FL_SEQ.length];g.drawImage(F[f],x-4,y-5);
     if(Math.floor(t*5+i*1.3)%7===0)P(KIT_FLPAL[R.kit.t].C,x-1+((i+Math.floor(t*3))%3),y-7-(Math.floor(t*12+i)%3),1,1);});}
 /* the kit door swings open: the open picture shows through from the hinge side, a warm light from the passage */
 function drawKitDoor(){const R=SC.room,open=SC.door;if(!R.kit||!R.bgOpen||open<=0.02)return;const [x,y,w,h]=R.kit.leaf,gw=Math.max(1,Math.round(w*Math.min(1,open)));
@@ -8528,6 +8539,7 @@ function draw(){
     FXB=1;FXX=1;try{fxBands(list,t,B,[G0,...GH],sh,sv);list.sort((a,b)=>a.y-b.y);for(const o of list)o.fn();}finally{FXB=0;}}
   tlDraw(t,'front');tlDraw(t,'glow');
   if(SC.room.front)g.drawImage(SC.room.front,0,0);   // v291: the bottom wall covers whoever stands at it
+  if(SC.room.kit)drawKitFlames(t,true);
   if(duel)for(let i=0;i<2;i++){const h=duel.D.F[i].hero,bw=22,bx=Math.round(SC.ox+h.x-bw/2),by=Math.round(SC.oy+FY+h.y-32),col=i===duel.me?'#7be38a':'#e8503a';
     P(PAL.k,bx-1,by-1,bw+2,4);P('#2a1a1a',bx,by,bw,2);P(col,bx,by,Math.round(bw*Math.max(0,h.hp)/h.max),2);
     if(h.shield>0)P('#ffe08a',bx,by-1,Math.round(bw*Math.min(1,h.shield/h.max)),1);}
@@ -8642,7 +8654,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='376';
+const APP_VER='378';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -11805,13 +11817,14 @@ function pzHTML(t){t=String(t||'').trim();if(!t)return '<span>—</span>';
   return `<span>${esc(t)}</span>`;}
 /* a prize picture that did not load: try Fragment itself once, then leave the frame with its placeholder (the size never jumps) */
 window.pzImgErr=img=>{try{const a=img.dataset&&img.dataset.alt;if(a&&img.src.indexOf(a)<0){img.src=a;return;}img.style.visibility='hidden';}catch(e){}};
+let SP_OPEN=false;   // v377: prizes 4+ folded
 function seasonCard(){const Z=SEASON;
   if(!Z)return isAdmin()?`<div class="season px"><div class="sfoot" style="margin:0">Сезон не запущен. Задай дату и призы в меню → «Сезон».</div></div>`:'';
   const pz=Z.prizes||[],cell=(k,cls,lbl)=>`<div class="pz ${cls}"><b>${lbl}</b>${pzHTML(pz[k])}</div>`;
   const more=pz.slice(3).map((t,i)=>t?`<div class="pzm"><b>${i+4} место</b>${pzHTML(t)}</div>`:'').join('');
   const win=Z.done&&Z.winners&&Z.winners.length?`<div class="swin">${Z.winners.map((w,i)=>`<span><img class="sti" src="${MEDALS[i]}" alt="${i+1}"> ${esc(w.name||'Игрок')} · ${w.room}</span>`).join('')}</div>`:'';
   return `<div class="season px"><div class="shead"><span class="stitle">СЕЗОН ${Z.n}</span><span class="stimer">${Z.done?'<b>окончен</b>':`до конца <b id="sTimer">${left2(Z.ends*1000-Date.now())}</b>`}</span></div>
-    <div class="sprizes">${cell(0,'g','1 место')}${cell(1,'s','2 место')}${cell(2,'b','3 место')}</div>${more?`<div class="spmore">${more}</div>`:''}${win}
+    <div class="sprizes">${cell(0,'g','1 место')}${cell(1,'s','2 место')}${cell(2,'b','3 место')}</div>${more?`<button class="spmbtn${SP_OPEN?' open':''}" data-act="spmore"><i>▼</i> <span>${SP_OPEN?'Скрыть призы':'Показать все призы'}</span></button><div class="spmore${SP_OPEN?' open':''}">${more}</div>`:''}${win}
     <div class="sfoot">${Z.done?'Победители объявлены. Следующий сезон скоро.':Z.note?esc(Z.note):`Призы получают ${Math.max(3,pz.length)} лучших по этажу на момент окончания сезона`}</div></div>`;}
 function seasonTick(){clearInterval(seasonTimer);if(!SEASON||SEASON.done)return;
   seasonTimer=setInterval(()=>{const el=$('sTimer');if(!el){clearInterval(seasonTimer);return;}const ms=SEASON.ends*1000-Date.now();el.textContent=left2(ms);if(ms<=0){clearInterval(seasonTimer);setTimeout(()=>seasonRefresh(true),70000);}},1000);}
@@ -13292,6 +13305,7 @@ document.addEventListener('click',ev=>{
     case'd-r10':jumpRoom(10);closeModal();break;
     case's-addpz':{const L0=$('sPzList');if(!L0)break;const n=L0.querySelectorAll('input').length;if(n>=10){toast('Мест может быть не больше 10',null);break;}L0.insertAdjacentHTML('beforeend',pzField(n,''));L0.lastElementChild.querySelector('input').focus();break;}
     case's-delpz':{const L0=$('sPzList');if(!L0)break;const ls=L0.querySelectorAll('.sfl');if(ls.length>3)ls[ls.length-1].remove();else toast('Три места остаются всегда',null);break;}
+    case'spmore':{SP_OPEN=!SP_OPEN;const box=el.parentNode&&el.parentNode.querySelector('.spmore');if(box)box.classList.toggle('open',SP_OPEN);el.classList.toggle('open',SP_OPEN);const t=el.querySelector('span');if(t)t.textContent=SP_OPEN?'Скрыть призы':'Показать все призы';break;}
     case'pz-link':{const u=el.dataset.u,tg=window.Telegram&&Telegram.WebApp;try{if(tg&&tg.initData&&/^https:\/\/t\.me\//.test(u))tg.openTelegramLink(u);else if(tg&&tg.initData&&tg.openLink)tg.openLink(u);else window.open(u,'_blank');}catch(e){}break;}
     case's-save':case's-new':{const v=($('sEnds')||{}).value,ends=v?Math.floor(new Date(v).getTime()/1000):0;
       if(!ends||ends*1000<Date.now()+60000){toast('Укажи дату окончания в будущем',null);break;}
@@ -13887,7 +13901,9 @@ function mbFxDraw(V,t){const g0=g,q=V.q,fr=q.fillRect;q.fillRect=function(x,y,w,
   try{mbScene(()=>{g=V.q;try{drawFx(t);}finally{g=g0;}},V.W.me||V.W.f[0]);}finally{q.fillRect=fr;}
   for(const p of MBG.parts){if(p.t>p.life*0.6&&Math.random()<0.4)continue;q.fillStyle=p.col;q.fillRect(Math.round(p.x),Math.round(p.y),1,1);}}
 function mbDrawSkel(V,m,t){const g0=g;if(m.totem){mbAs('shaman',()=>mbScene(()=>{g=V.q;try{drawTotem(m,t);   // v291: the totem's health over it — it breaks in 2–3 blows
-    const I=SHT_IMG[m.tk],bx=Math.round(SC.ox+m.x),by=Math.round(SC.oy+FY+m.y-(I?I.h:20)-4),k=Math.max(0,Math.min(1,m.hp/(m.max||1)));P('#000',bx-8,by-1,16,4);P('#3a1a1a',bx-7,by,14,2);P(k>0.5?'#7be38a':k>0.25?'#f4c95d':'#e04050',bx-7,by,Math.round(14*k),2);}finally{g=g0;}},m.own),m.own&&m.own.kit,m.own&&m.own.path);return;}mbAs('necro',()=>mbScene(()=>{g=V.q;try{drawAlly(m,t);}finally{g=g0;}},m.own),m.own&&m.own.kit,m.own&&m.own.path);}   // the artist's hooded skeletons switch on for a necromancer
+    const I=SHT_IMG[m.tk],bx=Math.round(SC.ox+m.x),by=Math.round(SC.oy+FY+m.y-(I?I.h:20)-4),k=Math.max(0,Math.min(1,m.hp/(m.max||1)));P('#000',bx-8,by-1,16,4);P('#3a1a1a',bx-7,by,14,2);P(k>0.5?'#7be38a':k>0.25?'#f4c95d':'#e04050',bx-7,by,Math.round(14*k),2);}finally{g=g0;}},m.own),m.own&&m.own.kit,m.own&&m.own.path);return;}if(m.own&&m.own.cls==='candle'){const o=m.own;mbAs('candle',()=>mbScene(()=>{g=V.q;const r0=MBR_RIG;MBR_RIG=mbRig('candle',o.kit,o.path);
+    try{const a=Object.assign(Object.create(m),{kind:'clone',wax:1,life0:10,face:m.face||o.face||1});drawAlly(a,t);}finally{MBR_RIG=r0;g=g0;}},o),o.kit,o.path);return;}   // v377: the chandler's summon is his wax double, not a skeleton
+  mbAs('necro',()=>mbScene(()=>{g=V.q;try{drawAlly(m,t);}finally{g=g0;}},m.own),m.own&&m.own.kit,m.own&&m.own.path);}   // the artist's hooded skeletons switch on for a necromancer
 /* a fighter drawn live with the tower's rig: real swings, thrusts, casts, the blade's trail */
 const MB_RIG={};
 /* the tower's art packs (drawn arms, strikes, blades) switch on for the player's own class only: while a fighter is drawn, his class is "the player's" */
@@ -14163,7 +14179,7 @@ function mbCreate(){const c=MBX.st.cfg;
     <div class="mbrow" style="margin-top:6px">${[1,9,49,99,249,499].map(n=>`<button class="mbbtn" data-mbn="${n}" style="flex:1;padding:6px 0;font-size:12px">${n+1}</button>`).join('')}</div>
     <label>Регистрация до начала битвы</label><select id="mbR">${[[10,'10 секунд'],[30,'30 секунд'],[60,'1 минута'],[120,'2 минуты'],[300,'5 минут'],[600,'10 минут']].map(([v,t])=>`<option value="${v}"${v===c.reg?' selected':''}>${t}</option>`).join('')}</select>
   </div>
-<div class="mbcard"><label>Режим</label><select id="mbMode"><option value="arena"${c.mode!=='rooms'&&c.mode!=='fair'?' selected':''}>Арена — все на одной карте, жребий с учётом прокачки</option><option value="fair"${c.mode==='fair'?' selected':''}>Арена, честный бой — без жребия: урон как есть, исход решает битва</option><option value="rooms"${c.mode==='rooms'?' selected':''}>Комнаты — каждый со своими монстрами, финал — дуэль (честный бой)</option></select>
+<div class="mbcard"><label>Режим</label><select id="mbMode"><option value="fair"${c.mode!=='rooms'?' selected':''}>Арена — все на одной карте, исход решает битва</option><option value="rooms"${c.mode==='rooms'?' selected':''}>Комнаты — каждый со своими монстрами, финал — дуэль (честный бой)</option></select>
     <div class="mbsub">В «Комнатах» каждый боец проходит свои комнаты с монстрами, они всё сложнее; кто дольше продержится — тот выше. Двое последних сходятся в дуэли.</div>
     <label>Снаряжение бойцов (у всех одинаковое)</label><select id="mbKit">${Object.keys(MB_KIT_DEF).map(k=>`<option value="${k}"${k===(c.kit||'steel')?' selected':''}>${MB_KIT_DEF[k].ru}</option>`).join('')}</select>
     <label>Умения бойцов</label><select id="mbLate"><option value="0"${c.late?'':' selected'}>Базовые (уровень 30)</option><option value="1"${c.late?' selected':''}>С лейт-умениями (одно активное и одно пассивное, больше очков)</option></select></div>
@@ -14219,7 +14235,7 @@ function mbPrep(){const st=MBX.st,c=st.cfg,me=st.me,conds=mbConds(c);MB_LATE_ON=
   <div class="mbpost"><b>⚔️ ${mbEsc(c.title)}</b><br>${mbPrizesHtml((c.prizes||[c.prize]).slice(0,c.places||1).map(mbPz))}
     ${conds.length?'Условия: '+conds.join(', ')+'<br>':''}Участников: <b id="mbCnt">0</b> / ${c.max} · старт через <b id="mbTm">${c.reg>=60?Math.floor(c.reg/60)+':'+String(c.reg%60).padStart(2,'0'):c.reg+' с'}</b>
     <button class="mbtgbtn" data-mbgo="join"${st.reg?' disabled':''}>${st.reg?'✅ Ты в списке участников':'Участвовать'}</button></div>
-  ${st.reg?`<div class="mbcard"><div class="mbsub">Подготовь бойца: уровень ${MB_LATE_ON?150:MB_LV}, ${mbPts()} очков умений${MB_LATE_ON?' с лейт-умениями':''}. Класс, путь и умения меняют, как боец дерётся, и немного — шансы в жребии.</div>
+  ${st.reg?`<div class="mbcard"><div class="mbsub">Подготовь бойца: уровень ${MB_LATE_ON?150:MB_LV}, ${mbPts()} очков умений${MB_LATE_ON?' с лейт-умениями':''}. Класс, путь и умения меняют, как боец дерётся — исход решает сама битва.</div>
     <div class="mbprev" style="margin-top:8px"><canvas id="mbPv" width="64" height="60"></canvas><div style="flex:1"><div style="color:#ffd24a">${mbEsc(mbAt(mbMyName()))}</div><div class="mbsub">${L.CLASSES[me.cls].ru} · ${L.CLASSES[me.cls].range?'дальний бой':'ближний бой'}</div></div></div>
     ${mbBuildHtml(me,me.ready)}
     <button class="mbbtn ${me.ready?'':'gold'} wide" data-mbgo="ready">${me.ready?'Боец готов · ждём начала':'Готов'}</button></div>`
@@ -14402,7 +14418,7 @@ function mbBoot(){let sp='';try{sp=window.EmberNet&&EmberNet.startParam?EmberNet
 function mbOpenNew(pre){mbCss();mbClose();const ov=document.createElement('div');ov.id='mbOv';document.body.appendChild(ov);let CH=null;
   const opt=(a,v,f)=>a.map(x=>`<option value="${x}"${x===v?' selected':''}>${f(x)}</option>`).join('');
   const mins=x=>x<60?`${x} мин`:x<1440?`${x/60} ч`:'сутки';
-  ov.innerHTML=`<div class="mbpage"><h2>Массовая бойня</h2><div class="mbsub" style="text-align:center">Розыгрыш в чате: все участники дерутся на одной карте, остаётся один. Победителя выбирает честный жребий, а прокачка и снаряжение бойца влияют на шансы.</div>
+  ov.innerHTML=`<div class="mbpage"><h2>Массовая бойня</h2><div class="mbsub" style="text-align:center">Розыгрыш в чате: все участники дерутся на одной карте, остаётся один. Исход решает сама битва: удары, умения и снаряжение бойцов.</div>
   <div class="mbcard"><label>Чат, где пройдёт розыгрыш</label><select id="mbCh"><option value="">Загружаю твои чаты…</option></select>
     <div class="mbrow2"><input type="text" id="mbChQ" placeholder="или впиши @чат" maxlength="40"><button class="mbbtn" id="mbChF">Найти</button></div>
     <div class="mbsub" id="mbChN">Здесь чаты, где ты состоишь и где бот <b>@${mbEsc(window.EMBER_BOT||'бот')}</b> — администратор. Нет нужного — попроси админов чата сделать бота администратором.</div></div>
@@ -14413,7 +14429,7 @@ function mbOpenNew(pre){mbCss();mbClose();const ov=document.createElement('div')
     <label>Максимум участников (до ${MB_MAX})</label><input type="text" id="mbM" value="${MB_MAX}" inputmode="numeric">
     <label>Регистрация открыта</label><select id="mbR">${opt([2,5,10,15,30,60,120,360,720,1440],15,mins)}</select>
     <label>Битва после конца регистрации через</label><select id="mbD">${opt([0,1,2,5,10,15,30,60],2,x=>x?mins(x):'сразу')}</select></div>
-<div class="mbcard"><label>Режим</label><select id="mbMode"><option value="arena"${''!=='rooms'?' selected':''}>Арена — все на одной карте, жребий с учётом прокачки</option><option value="fair">Арена, честный бой — без жребия: урон как есть, исход решает битва</option><option value="rooms"${''==='rooms'?' selected':''}>Комнаты — каждый со своими монстрами, финал — дуэль (честный бой)</option></select>
+<div class="mbcard"><label>Режим</label><select id="mbMode"><option value="fair" selected>Арена — все на одной карте, исход решает битва</option><option value="rooms"${''==='rooms'?' selected':''}>Комнаты — каждый со своими монстрами, финал — дуэль (честный бой)</option></select>
     <div class="mbsub">«Честный бой» на арене: битва считается на сервере один раз, без жребия и без подыгрывания — удары проходят в полную силу, кто упал, тот упал. В «Комнатах» каждый боец проходит свои комнаты с монстрами, они всё сложнее; кто дольше продержится — тот выше. Двое последних сходятся в дуэли.</div>
     <label>Снаряжение бойцов (у всех одинаковое)</label><select id="mbKit">${Object.keys(MB_KIT_DEF).map(k=>`<option value="${k}"${k==='steel'?' selected':''}>${MB_KIT_DEF[k].ru}</option>`).join('')}</select>
     <label>Умения бойцов</label><select id="mbLate"><option value="0"${0?'':' selected'}>Базовые (уровень 30)</option><option value="1"${0?' selected':''}>С лейт-умениями (одно активное и одно пассивное, больше очков)</option></select></div>

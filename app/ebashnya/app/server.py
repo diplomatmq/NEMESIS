@@ -6364,7 +6364,7 @@ def mb_new(user, body):
         db.execute("INSERT INTO mb_games(id, chat_id, chat_title, by_uid, title, prize, conds, max_n, created, reg_ends, plan_at, status, flags) "
                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (gid, chat_id, t.get("t", ""), user["id"], title, prize, json.dumps({"chan": chan, "nft": nnft, "prem": 1 if body.get("prem") else 0, "places": places, "prizes": prizes, "pimg": pimg, "purl": purl,
-                                                  "late": 1 if body.get("late") else 0, "mode": body.get("mode") if body.get("mode") in ("rooms", "fair") else "arena",
+                                                  "late": 1 if body.get("late") else 0, "mode": "rooms" if body.get("mode") == "rooms" else "fair",   # v377: the lottery arena is gone — an arena is always the honest one
                                                   "kit": body.get("kit") if body.get("kit") in MB_KITS else "steel"}),
                     mx, now, reg_ends, plan_at, "reg", json.dumps({"paid": price + sk_cost, "sk": sk_cost})))
         db.commit()
