@@ -4870,7 +4870,7 @@ CLAN_EMB = ["🐉", "🔥", "⚔️", "🛡", "👑", "💀", "🐺", "🦅", "�
 db.execute("""CREATE TABLE IF NOT EXISTS clans(id TEXT PRIMARY KEY, name TEXT, lname TEXT, emblem TEXT, leader BIGINT, founder BIGINT,
   created REAL DEFAULT 0, xp INTEGER DEFAULT 0)""")
 try:
-    db.execute("ALTER TABLE clans ADD COLUMN xp INTEGER DEFAULT 0")      # v288 test servers made the table without it
+    db.execute("ALTER TABLE clans ADD COLUMN IF NOT EXISTS xp INTEGER DEFAULT 0")      # v288 test servers made the table without it
 except Exception:
     try:
         db.rollback()
