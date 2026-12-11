@@ -45,8 +45,10 @@ RAID_NAME = "Король Пепла"
 RAID_BOSSES = {"raidboss": ("Король Пепла", "Короля Пепла", ("король", "пепел", "king", "ash")),
                "deruv": ("Павол Дерув", "Павола Дерува", ("павол", "дерув", "pavol", "deruv", "durov", "дуров")),
                "ohevich": ("Андре Охевич", "Андре Охевича", ("андре", "охевич", "andre", "ohevich", "ohuenko")),
-               "idea": ("Идейный @ideaAnimator", "Идейного @ideaAnimator", ("идейн", "idea", "аниматор", "animator", "ideaanimator"))}
+               "idea": ("Идейный @ideaAnimator", "Идейного @ideaAnimator", ("идейн", "idea", "аниматор", "animator", "ideaanimator")),
+               "over": ("@overslept_everything", "@overslept_everything", ("овер", "over", "чайник", "overslept_everything", "overslept"))}
 RAID_NEW_W = 2967             # Идейный joins the weekly rotation from Monday 9.11.2026, so this week's boss doesn't change (must match the game)
+RAID_NEW_W2 = 2972            # v364: Овер joins from Monday 14.12.2026
 def raid_boss_of(ci, week):
     """An event keeps the boss its admin called; a plain chat raid changes boss every week (and differs between chats)."""
     if week == -1:
@@ -56,13 +58,33 @@ def raid_boss_of(ci, week):
     keys = list(RAID_BOSSES)
     if week < RAID_NEW_W:
         keys = keys[:3]
+    elif week < RAID_NEW_W2:
+        keys = keys[:4]
     return keys[(int(hashlib.md5(str(ci).encode()).hexdigest()[:6], 16) + max(0, week)) % len(keys)]
 RAID_TRIES = 3                # hits per player per chat per day (v244: Moscow day, was UTC — reset at 03:00 MSK confused players)
 RAID_MIN_GAP = 30             # seconds between two hits of one player: a raid fight lasts 40 s
 RAID_SHARE = 8                # each new raider adds this many typical hits to the boss's health
 
 # friends: what the inviter gets when a friend reaches these rooms, and the newcomer's gift (must match the game)
-REF_STEPS = [(10, 5, 1), (30, 5, 2), (60, 10, 3)]     # (room, rest skips, cores) for the inviter; stars are never given, only bought
+# v288: a reward at every stage of the friend's climb, not only up to 60: (room, rest skips, cores, gold, dust) for the inviter.
+# 10, 30, 60, 100, 150, 200, 300, then every 100 floors up to 1000, then every 250. Stars are never given, only bought.
+def _ref_steps():
+    # v354: rest skips 5–10–15–20–25–30 for the first six stages, then 30 for every next 100 floors, without end
+    # (v289 gave 1–3). Past 1000 the stages are every 100 floors too (were every 250); cores, gold and dust per stage are
+    # scaled to the shorter step (×0.4), so a long climb brings about as much of them as before.
+    out = [(10, 5, 1, 2000, 50), (30, 10, 2, 5000, 150), (60, 15, 3, 10000, 300), (100, 20, 3, 20000, 500),
+           (150, 25, 4, 35000, 800), (200, 30, 4, 50000, 1200), (300, 30, 5, 80000, 1800)]
+    for r in range(400, 1001, 100):
+        out.append((r, 30, 5, 60000 + r * 80, 1500 + r * 2))
+    for r in range(1100, 20001, 100):
+        out.append((r, 30, 2, 60000 + r * 12, 1200 + r * 2 // 5))
+    return out
+
+def _ref_steps_v289():
+    """the old stages — only to move friends past floor 1000 to the new count once (see _mig354)"""
+    out = [(10,), (30,), (60,), (100,), (150,), (200,), (300,)] + [(r,) for r in range(400, 1001, 100)]
+    return out + [(r,) for r in range(1250, 20001, 250)]
+REF_STEPS = _ref_steps()
 WELCOME = {"skips": 5, "cores": 1}                     # the newcomer's gift: rest skips land on the server balance at once
 
 ADMIN_IDS = {int(x) for x in os.environ.get("ADMIN_IDS", "678418106").replace(" ", "").split(",") if x}
@@ -221,20 +243,21 @@ def ensure_player(user):
         db.commit()
         return cur.rowcount == 1
 
-def _ref_ping(inviter, friend, need, sk, co):
+def _ref_ping(inviter, friend, need, sk, co, gold=0, dust=0):
     """«Твой друг прошёл 10 этажей»: a bot message with a button straight to the reward."""
     with db_lock:
         pm = db.execute("SELECT can_pm FROM players WHERE id=?", (inviter,)).fetchone()
     log.info("ref step: %s passed %s for inviter %s", friend, need, inviter)
     if not (pm and pm[0]):
         return
-    txt = (f"🎉 Твой друг {friend} прошёл {need} этажей!\n"
-           f"Тебе награда: {sk} пропусков отдыха и {co} {'ядро' if co == 1 else 'ядра'}.\n"
-           f"Забери её: Мир → Я → Друзья.")
+    txt = (f"🎉 <b>Твой друг прошёл {need} этажей!</b>\n\n{_E(friend)} растёт — и ты вместе с ним.\n\n"
+           f"🎁 Награда: <b>{sk} пропусков отдыха, {co} {'ядро' if co == 1 else 'ядра'}"
+           + (f", {gold:,} золота и {dust:,} пыли".replace(",", " ") if gold else "") + "</b>\n\n"
+           f"Забери её: «Мир → Я → Друзья».")
     def go():
         try:
-            tg("sendMessage", chat_id=inviter, text=txt,
-               reply_markup={"inline_keyboard": [[{"text": "Забрать награду", "url": app_link("friends")}]]})
+            tg("sendMessage", chat_id=inviter, text=txt, parse_mode="HTML",
+               reply_markup={"inline_keyboard": [[{"text": "🎁 Забрать награду", "url": app_link("friends")}]]})
         except Exception as e:
             log.info("ref pm to %s: %s", inviter, e)
     threading.Thread(target=go, daemon=True).start()
@@ -270,8 +293,19 @@ def submit_score(user, body):
         # an invited friend just passed a reward floor: tell the one who invited them
         rb = db.execute("SELECT ref_by FROM players WHERE id=?", (user["id"],)).fetchone()
         steps = [st for st in REF_STEPS if prev_room < st[0] <= best] if rb and rb[0] else []
-    for need, sk, co in steps:
-        _ref_ping(rb[0], display_name(user), need, sk, co)
+    # v289: a clan levels up only by tower bosses its members beat on the way up (a new record past a 50th floor; farming
+    # does not move players.room). A jump of hundreds of floors at once (a first sync, a moved save) does not count.
+    # v290: a deeper boss is worth more — floor/50 (the 1000th floor's boss gives 20)
+    nb = sum(b // 50 for b in range((prev_room // 50 + 1) * 50, best + 1, 50)) if 0 < best - prev_room <= 200 and prev_room > 0 else 0
+    if nb > 0:
+        with db_lock:
+            cid = _clan_of(user["id"])
+            if cid:
+                db.execute("UPDATE clans SET xp=COALESCE(xp,0)+? WHERE id=?", (nb, cid))
+                db.commit()
+    if steps:   # several stages at once (a fast climb): one message with the last of them and the sum
+        _ref_ping(rb[0], display_name(user), steps[-1][0], sum(x[1] for x in steps), sum(x[2] for x in steps),
+                  sum(x[3] for x in steps), sum(x[4] for x in steps))
     return 200, {"ok": True, "room": best}
 
 def _cls_aliases(key):
@@ -338,7 +372,7 @@ def hello(user, fields, is_new, body):
     start = str(fields.get("start_param") or body.get("start") or "")
     admin = user["id"] in ADMIN_IDS
     with db_lock:
-        _qbase(user["id"]); _qbase_f(user["id"], "ekills"); _qbase_f(user["id"], "bkills")
+        _qbase_all(user["id"])
         db.commit()
     if start.startswith("p_"):
         pj = partner_attach(user["id"], code=start[2:], is_new=is_new)
@@ -395,41 +429,52 @@ def _ref_trusted(fid):
 
 def ref_state(uid):
     rows = db.execute("SELECT id, name, room, ref_paid FROM players WHERE ref_by=? ORDER BY room DESC LIMIT 100", (uid,)).fetchall()
-    friends, skips, cores = [], 0, 0
+    friends, skips, cores, gold, dust = [], 0, 0, 0, 0
     for fid, name, room, paid in rows:
         ok = _ref_trusted(fid)
         friends.append((fid, name, room, paid, ok))
         if not ok:
             continue
-        for i, (need, k_, c) in enumerate(REF_STEPS):
-            if i >= (paid or 0) and room >= need:
+        for i, (need, k_, c, g, d) in enumerate(REF_STEPS):
+            if need > (room or 0):
+                break
+            if i >= (paid or 0):
                 skips += k_
                 cores += c
-    return friends, skips, cores
+                gold += g
+                dust += d
+    return friends, skips, cores, gold, dust
 
 def ref_info(user):
     with db_lock:
-        friends, skips, cores = ref_state(user["id"])
-    return 200, {"friends": [{"name": n, "room": r, "hold": 0 if ok else 1} for _f, n, r, _p, ok in friends],
-                 "claimable": {"skips": skips, "cores": cores}}
+        friends, skips, cores, gold, dust = ref_state(user["id"])
+    def nxt(room):
+        for st in REF_STEPS:
+            if st[0] > (room or 0):
+                return st[0]
+        return 0
+    return 200, {"friends": [{"name": n, "room": r, "hold": 0 if ok else 1, "done": sum(1 for st in REF_STEPS if st[0] <= (r or 0)),
+                              "next": nxt(r)} for _f, n, r, _p, ok in friends],
+                 "claimable": {"skips": skips, "cores": cores, "gold": gold, "dust": dust},
+                 "steps": [list(st) for st in REF_STEPS[:12]]}
 
 def ref_claim(user):
     with db_lock:
-        friends, skips, cores = ref_state(user["id"])
+        friends, skips, cores, gold, dust = ref_state(user["id"])
         for fid, _n, room, paid, ok in friends:
             if not ok:
                 continue
-            reached = sum(1 for need, _k, _c in REF_STEPS if (room or 0) >= need)
+            reached = sum(1 for st in REF_STEPS if (room or 0) >= st[0])
             if reached > (paid or 0):
                 db.execute("UPDATE players SET ref_paid=? WHERE id=?", (reached, fid))
         db.commit()
         if skips:
             db.execute("UPDATE players SET skips=skips+? WHERE id=?", (skips, user["id"]))
             db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (user["id"], 0, "ref-skips", skips, time.time()))
-        if cores:
-            _ecr_add(user["id"], c=cores)
+        if cores or gold:
+            _ecr_add(user["id"], g=gold, c=cores)
         db.commit()
-    return 200, {"skips": skips, "cores": cores}
+    return 200, {"skips": skips, "cores": cores, "gold": gold, "dust": dust}
 
 # ---------------------------------------------------------------- chat raid
 # Two kinds: the weekly boss of a group chat (key = chat_instance) and an admin's event (key 'g<chat id>', week -1, /boss).
@@ -1023,7 +1068,7 @@ def bot_rights(upd):
         tg_try("sendMessage", chat_id=ch["id"], text="📌 Спасибо! Теперь буду закреплять босса — весь чат получит уведомление, когда он придёт.")
 
 # ---------------------------------------------------------------- admin notice shown to everyone above the room
-REST_DEFAULT = 300            # v233: seconds of rest after a fight until the owner sets another value in the admin panel
+REST_DEFAULT = 180            # v233: seconds of rest after a fight until the owner sets another value in the admin panel (v354: 3 min, was 5)
 def rest_seconds():
     """Caller may or may not hold db_lock: reads only."""
     r = db.execute("SELECT v FROM kv WHERE k='rest_s'").fetchone()
@@ -1047,18 +1092,108 @@ def cls_lock_set(user, body):
     log.info("class change %s by %s", "LOCKED" if on else "open", user["id"])
     return 200, {"ok": True, "on": on}
 
+# ---------------------------------------------------------------- v354: the owner can shut the game for everyone
+# kv gate='1' — the game answers only the owner (ADMIN_IDS) and those he let in: kv gate_ids = {uid: {"n": name, "t": when}}.
+# He lets people in by id or hero name in the admin panel, or sends them the pass link (start param gt_<token>): whoever
+# opens the game through it is let in. A new token makes old links useless. Opening the gate again lets everyone in;
+# the list stays for the next time.
+def gate_closed():
+    return _kv_get("gate", "0") == "1"
+
+def _gate_ids():
+    try:
+        d = json.loads(_kv_get("gate_ids", "{}") or "{}")
+        return d if isinstance(d, dict) else {}
+    except ValueError:
+        return {}
+
+def _gate_token():
+    t = _kv_get("gate_tok", "")
+    if not t:
+        t = secrets.token_urlsafe(9).replace("-", "x").replace("_", "y")
+        _kv_set("gate_tok", t)
+        db.commit()
+    return t
+
+def gate_pass(u, fields):
+    """True when this user may use the game now. Caller does not hold db_lock."""
+    uid = u["id"]
+    if uid in ADMIN_IDS:
+        return True
+    with db_lock:
+        if not gate_closed():
+            return True
+        ids = _gate_ids()
+        if str(uid) in ids:
+            return True
+        sp = str((fields or {}).get("start_param") or "")
+        if sp.startswith("gt_") and sp[3:] and sp[3:] == _kv_get("gate_tok", ""):
+            ids[str(uid)] = {"n": (u.get("first_name") or u.get("username") or "")[:40], "t": int(time.time()), "via": "link"}
+            _kv_set("gate_ids", json.dumps(ids))
+            db.commit()
+            log.info("gate: %s let in by the pass link", uid)
+            return True
+    return False
+
+def _gate_list():
+    ids = _gate_ids()
+    out = []
+    for k, v in sorted(ids.items(), key=lambda kv: -int((kv[1] or {}).get("t", 0))):
+        r = db.execute("SELECT name, room FROM players WHERE id=?", (as_int(k, 0, 10**15),)).fetchone()
+        out.append({"id": k, "name": (r[0] if r and r[0] else (v or {}).get("n", "")), "room": (r[1] if r else 0) or 0, "via": (v or {}).get("via", "")})
+    return out
+
+def gate_get(u, fields):
+    ok = gate_pass(u, fields)
+    with db_lock:
+        closed = gate_closed()
+        if u["id"] not in ADMIN_IDS:
+            return 200, {"closed": closed, "ok": ok}
+        return 200, {"closed": closed, "ok": True, "list": _gate_list(), "link": app_link("gt_" + _gate_token())}
+
+def gate_set(u, body):
+    """the owner's switch and his list: {on} | {add: id or hero name} | {del: id} | {newlink: 1}"""
+    if u["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    with db_lock:
+        ids = _gate_ids()
+        if "on" in body:
+            _kv_set("gate", "1" if body.get("on") else "0")
+            log.info("gate %s by %s", "CLOSED" if body.get("on") else "opened", u["id"])
+        if body.get("add") not in (None, ""):
+            a = str(body.get("add")).strip().lstrip("@")
+            # v361: @username from Telegram first (as the admin's player search does), then a numeric id, then the hero's name
+            f = find_player(a)
+            r = (f[0], f[1]) if f else None
+            if not r and a.isdigit():
+                r = (int(a), "")
+            if not r:
+                r = db.execute("SELECT id, name FROM players WHERE LOWER(name)=LOWER(?) ORDER BY room DESC LIMIT 1", (a,)).fetchone()
+            if not r:
+                return 200, {"ok": False, "reason": "не нашёл: этот человек ещё ни разу не открывал игру. Пришли ему пропуск-ссылку — по ней он войдёт сам"}
+            ids[str(r[0])] = {"n": r[1] or "", "t": int(time.time()), "via": "admin"}
+        if body.get("del") not in (None, ""):
+            ids.pop(str(body.get("del")), None)
+        if body.get("newlink"):
+            _kv_set("gate_tok", secrets.token_urlsafe(9).replace("-", "x").replace("_", "y"))
+        _kv_set("gate_ids", json.dumps(ids))
+        db.commit()
+        out = {"ok": True, "closed": gate_closed(), "list": _gate_list(), "link": app_link("gt_" + _gate_token())}
+    return 200, out
+
 def notice_get():
     with db_lock:
         r = db.execute("SELECT v FROM kv WHERE k='notice'").fetchone()
         rest = rest_seconds()
         lock = cls_locked()
+        gate = gate_closed()
     try:
         n = json.loads(r[0]) if r else None
     except ValueError:
         n = None
     if not n or n.get("until", 0) < time.time():
-        return 200, {"text": "", "rest": rest, "cls_lock": lock}
-    return 200, {"text": n.get("text", ""), "ts": n.get("ts", 0), "rest": rest, "cls_lock": lock}
+        return 200, {"text": "", "rest": rest, "cls_lock": lock, "gate": gate}
+    return 200, {"text": n.get("text", ""), "ts": n.get("ts", 0), "rest": rest, "cls_lock": lock, "gate": gate}
 
 def rest_cfg_set(user, body):
     if user["id"] not in ADMIN_IDS:
@@ -1077,6 +1212,22 @@ def rest_cfg_set(user, body):
         db.commit()
     log.info("rest set by %s: %s s", user["id"], sec)
     return 200, {"ok": True, "sec": sec}
+
+def _mig354():
+    """once: rest 5 min → 3 min where the old default stood; friends past floor 1000 counted by the new stages"""
+    with db_lock:
+        if _kv_get("mig354", ""):
+            return
+        if _kv_get("rest_s", None) == "300":
+            _kv_set("rest_prev", json.dumps({"s": 300, "t": time.time()}))
+            _kv_set("rest_s", "180")
+        old = _ref_steps_v289()
+        for fid, paid in db.execute("SELECT id, ref_paid FROM players WHERE ref_paid>?", (14,)).fetchall():
+            room = old[min(paid, len(old)) - 1][0]
+            db.execute("UPDATE players SET ref_paid=? WHERE id=?", (sum(1 for st in REF_STEPS if st[0] <= room), fid))
+        _kv_set("mig354", "1")
+        db.commit()
+    log.info("v354 migration done")
 
 def notice_set(user, body):
     if user["id"] not in ADMIN_IDS:
@@ -1184,8 +1335,8 @@ def season_close():
         except Exception as e:
             log.info("season post to %s: %s", cid, e)
     for i, (u, n, un, r) in enumerate(top):
-        _tell(u, f"🏆 Ты занял {i + 1} место в сезоне {S['n']} Ебашни!" + (f"\nПриз: {pz[i]}" if pz[i] else "") +
-              "\nОрганизатор свяжется с тобой.", ("Войти в башню", ""))
+        _tell(u, f"🏆 <b>{i + 1} место в сезоне {S['n']}!</b>\n\nТы в тройке лучших Ебашни."
+              + (f"\n🎁 Приз: <b>{_E(pz[i])}</b>" if pz[i] else "") + "\n\nОрганизатор свяжется с тобой.", ("Войти в башню", ""))
 
 # ---------------------------------------------------------------- cloud save
 # one copy per Telegram user: the copy that has played more wins, ties go to the newer one
@@ -1292,18 +1443,73 @@ def wipe_player(uid):
         db.commit()
     log.warning("wipe: player %s", uid)
 
+# v309: on the full wipe stars stay, and rest skips stay as far as they were PAID: bought for stars, given by a friend who paid
+# for them, won on paid «Удача» spins, or given by the owner by hand. Free ones (quests, referrals, clans, partners, massacre
+# prizes) go with the season. Spending is not tracked by source, so the free ones count as spent first:
+# what stays = min(balance, everything paid ever).
+SKIPS_PAID = ("skips", "gift-skips-in", "luck-skips", "admin-skips")
+
+def _wipe_keep_paid_skips():
+    """Caller holds db_lock. Returns (players touched, skips removed)."""
+    q = "SELECT uid, COALESCE(SUM(n),0) FROM star_ledger WHERE what IN (%s) GROUP BY uid" % ",".join("?" * len(SKIPS_PAID))
+    paid = {int(r[0]): int(r[1] or 0) for r in db.execute(q, SKIPS_PAID)}
+    n = gone = 0
+    for uid, sk in db.execute("SELECT id, skips FROM players WHERE skips>0").fetchall():
+        keep = min(int(sk or 0), paid.get(int(uid), 0))
+        if keep < (sk or 0):
+            db.execute("UPDATE players SET skips=? WHERE id=?", (keep, uid))
+            db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, 0, "wipe-free-skips", (sk or 0) - keep, time.time()))
+            n += 1
+            gone += (sk or 0) - keep
+    return n, gone
+
+# v310: the full wipe takes the whole season with it — clans, lobbies and rewards of the group/world bosses, chat boss
+# events, duel limits, referral steps already paid (friends climb again, so they pay again), every per-player counter in kv
+# (NFT records so the bosses roll again, economy/pace trackers, luck spins, clan dailies and kicks). It keeps: stars, paid
+# skips, class changes, the payment and star history, NFT gifts already won, the owner's NFT prizes and settings, the
+# season card, partners and who invited whom, anti-cheat marks, the fight log for /stats, the chats the bot sits in,
+# and massacres still running (they were paid for; finished ones go).
+_WIPE_ALL_TABLES = ["clans", "clan_members", "clan_apps", "gr_lobby", "gr_claims", "wb_lobby", "wb_claims", "raid_events",
+                    "duel_paid", "ref_hits",
+                    "clan_wars", "cw_claims"]   # v341: clan wars of the old season, and their unclaimed prizes (else the new hero could take them)
+_WIPE_ALL_KV = ["clkick:%", "cld:%", "nftmax:%", "nftlast:%", "nftn:%", "eco:%", "ecr:%", "pace:%", "luck:%",
+                "grn:%", "grnc:%", "grmsg:%", "bslast:%", "cwday:%", "cwxp:%"]
+
+def _wipe_season_rest():
+    """Caller holds db_lock."""
+    for t in _WIPE_ALL_TABLES:
+        try:
+            db.execute(f"DELETE FROM {t}")
+        except Exception as e:              # a table this server never made
+            log.info("wipe: %s: %s", t, e)
+    for k in _WIPE_ALL_KV:
+        db.execute("DELETE FROM kv WHERE k LIKE ?", (k,))
+    db.execute("DELETE FROM kv WHERE k IN ('nft:rolls', 'nft:missed')")
+    db.execute("DELETE FROM raids")                       # chat events' bosses too (week -1), not only the weekly ones
+    try:
+        done = [r[0] for r in db.execute("SELECT id FROM mb_games WHERE finished>0").fetchall()]
+        for gid in done:
+            db.execute("DELETE FROM mb_players WHERE gid=?", (gid,))
+            db.execute("DELETE FROM mb_games WHERE id=?", (gid,))
+        db.execute("DELETE FROM mb_msgs")
+    except Exception as e:
+        log.info("wipe: massacres: %s", e)
+    db.execute("UPDATE players SET ref_paid=0")
+
 def wipe_all():
     ts = time.time() * 1000
     with db_lock:
         n = db.execute("SELECT COUNT(*) FROM saves").fetchone()[0]
+        kn, kg = _wipe_keep_paid_skips()
         db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES('wipe_all', ?)", (str(ts),))
         db.execute(f"UPDATE players SET {_WIPE_COLS}")
         db.execute("DELETE FROM saves")
         db.execute("DELETE FROM kv WHERE k LIKE 'qb:%'")
         db.execute("DELETE FROM ac_state")
         _wipe_rows(None)
+        _wipe_season_rest()
         db.commit()
-    log.warning("wipe: EVERYONE (%s saves)", n)
+    log.warning("wipe: EVERYONE (%s saves); free skips taken from %s players (%s skips), paid skips and stars kept", n, kn, kg)
     return n
 
 # ---------------------------------------------------------------- v238 partner program
@@ -1556,7 +1762,7 @@ def admin_partner_pay(user, body):
         db.execute("DELETE FROM kv WHERE k=?", (f"pwd:{r[0]}",))          # v248: a payment answers his withdrawal request
         e = db.execute("SELECT earned_c, paid_c FROM partners WHERE uid=?", (r[0],)).fetchone()
         if amt > 0:
-            _tell(r[0], f"💸 Админы отметили выплату партнёрки: {_star(amt)} ⭐. К выплате осталось: {_star((e[0] or 0) - (e[1] or 0))} ⭐.")
+            _tell(r[0], f"💸 <b>Выплата партнёрки: {_star(amt)} ⭐</b>\n\nК выплате осталось: <b>{_star((e[0] or 0) - (e[1] or 0))} ⭐</b>")
         db.commit()
     log.info("admin %s: partner %s paid %+.2f", user["id"], r[0], amt / 100)
     return 200, {"ok": True}
@@ -1643,7 +1849,7 @@ def admin_skips(user, body):
     log.info("admin %s: skips %+d to %s", user["id"], n, uid)
     if body.get("tell") and n > 0:
         try:
-            tg("sendMessage", chat_id=uid, text=f"🎁 Тебе начислено пропусков отдыха: {n}. Теперь их {left} — герой может драться без отдыха.",
+            tg("sendMessage", chat_id=uid, text=f"🎁 <b>+{n} пропусков отдыха</b>\n\nТеперь их <b>{left}</b> — герой может драться без отдыха.", parse_mode="HTML",
                reply_markup={"inline_keyboard": [[{"text": "Войти в башню", "web_app": {"url": WEBAPP_URL}}]]})
         except Exception as e:
             log.info("skips note to %s not sent: %s", uid, e)
@@ -1825,7 +2031,7 @@ def _eco_check(uid, old, new):
 # A floor needs a won fight, so floors are held by the same count (the save check keeps the record within wins + 5).
 PACE_X, PACE_PLUS = 1.5, 10
 
-def _rest_floor_s(level):
+def _rest_floor_s(level):   # v371: «level» is the floor now
     """The shortest rest the game could have used lately for a hero of this level (seconds): today's setting, or the one
     before it if the owner changed it within a day — a phone that has not reloaded still uses the old one."""
     cfg = rest_seconds()
@@ -1835,9 +2041,8 @@ def _rest_floor_s(level):
             cfg = min(cfg, int(prev.get("s", cfg)))
     except (ValueError, TypeError):
         pass
-    lo = min(60, cfg)
-    step = max(0, min(8, (max(1, level) - 1) * 8 // 19))
-    return lo + (cfg - lo) * step / 8
+    fl = max(1, level)                # v371: the floor the hero is on (record + 1): no rest on floor 1, full from floor 100
+    return cfg * max(0.0, min(1.0, (fl - 1) / 99))
 
 def _pace_check(uid, old, new, old_ts):
     """Caller holds db_lock. A refusal message, or None."""
@@ -1855,7 +2060,7 @@ def _pace_check(uid, old, new, old_ts):
     dt = max(0.0, now - t0)
     a, b = _eco_of(old), _eco_of(new)
     lv = as_int(old.get("level"), 1, 10**6)
-    rest = _rest_floor_s(lv)
+    rest = _rest_floor_s(as_int(old.get("maxCleared"), 0, 10**7) + 1) * (1 - (clan_perk_of(uid).get("rest", 0) or 0) / 100)   # v289: a clan's shorter rest
     if rest < 20:
         return None                     # the owner turned rest (almost) off: nothing to hold the pace by
     used = db.execute("SELECT COALESCE(SUM(n),0) AS used FROM star_ledger WHERE uid=? AND what='skip-used' AND ts>?",
@@ -1934,7 +2139,7 @@ def save_put(user, body):
     with db_lock:
         if not _session_ok(user["id"], sid):
             return 200, {"ok": 0, "taken": True}
-        _qbase(user["id"]); _qbase_f(user["id"], "ekills"); _qbase_f(user["id"], "bkills")          # today's starting point for the daily quests, taken from the save before it changes
+        _qbase_all(user["id"])          # today's starting point for the daily quests, taken from the save before it changes
         cur = db.execute("SELECT score, ts, data FROM saves WHERE uid=?", (user["id"],)).fetchone()
         # «Новая игра» starts a new generation of the hero: a newer generation replaces the old save whatever its score,
         # and an older one (a phone that still holds the hero from before the restart) can no longer overwrite it
@@ -1993,7 +2198,7 @@ def save_put(user, body):
         if sid:
             db.execute("UPDATE sessions SET ts=? WHERE uid=? AND sid=?", (time.time(), user["id"], sid))
         if not cur:
-            _qbase(user["id"]); _qbase_f(user["id"], "ekills"); _qbase_f(user["id"], "bkills")      # the very first save: today's quests count from it
+            _qbase_all(user["id"])      # the very first save: today's quests count from it
         db.commit()
     ac_enqueue(user["id"], time.time())
     return 200, {"ok": 1}
@@ -2030,12 +2235,15 @@ def reminder_loop():
                                   (0, now)).fetchall()
                 due = [(uid, room) for uid, room, seen, rem in rows
                        if (_epoch(seen) or 0) <= now - REMIND_AWAY and (_epoch(rem) or 0) < now - REMIND_EVERY]
+                if gate_closed():   # v354: the game is shut — remind only the owner and those let in
+                    _ok = _gate_ids()
+                    due = [(uid, room) for uid, room in due if uid in ADMIN_IDS or str(uid) in _ok]
                 for (uid, _r) in due:
                     db.execute("UPDATE players SET reminded=?, rest_at=? WHERE id=?", (now, 0, uid))
                 db.commit()
             for (uid, room) in due:
                 try:
-                    tg("sendMessage", chat_id=uid, text="⚔️ Герой отдохнул и готов к бою!" + (f" Комната {room + 1} ждёт." if room else " Башня ждёт!"),
+                    tg("sendMessage", chat_id=uid, parse_mode="HTML", text="⚔️ <b>Герой отдохнул и готов к бою!</b>\n\n" + (f"Комната <b>{room + 1}</b> ждёт." if room else "Башня ждёт!"),
                        reply_markup={"inline_keyboard": [[{"text": "Войти в башню", "web_app": {"url": WEBAPP_URL}}]]})
                 except Exception as e:
                     log.info("reminder to %s not sent: %s", uid, e)
@@ -2106,7 +2314,7 @@ def share_prepare(user, body):
     url = WEBAPP_URL + "cards/" + name
     did = str(body.get("duel") or "")
     rid = ("duel_" + did) if did.isalnum() and len(did) <= 16 else name[:24]
-    btn_text = {"duel": "⚔️ Принять вызов", "gr": "🛡 Вступить в группу"}.get(body.get("button"), "Войти в башню")
+    btn_text = {"duel": "⚔️ Принять вызов", "gr": "🛡 Вступить в группу", "clan": "🏰 Вступить в клан"}.get(body.get("button"), "Войти в башню")
     kb = {"inline_keyboard": [[{"text": btn_text, "url": link}]]}
     fid = share_photo_file_id(user["id"], jpeg)
     if fid:
@@ -2181,6 +2389,8 @@ RL = {                       # action: (times, seconds)
     "gr_new": (6, 600), "gr_join": (20, 60), "gr_public": (8, 600), "gr_start": (10, 60), "gr_kick": (20, 60),
     "share": (12, 60), "duel_card": (12, 60), "ghost": (20, 60), "pcode": (8, 60), "pwd": (4, 60),
     "gr_notify": (3, 3600),
+    "wb_join": (20, 60), "wb_bot": (30, 60),
+    "cw": (20, 600), "clan_new": (3, 3600), "clan_join": (10, 300), "clan_search": (30, 60), "clan_kick": (20, 300),
     "skip": (150, 60),       # v216: rest skips on their own (autofarm catching up spends about one a second)  # a host may call players by bot message to three groups an hour (admins too)
 }
 def rate_ok(uid, key, now=None):
@@ -2245,8 +2455,7 @@ def _save_of(uid):
 def _look(sv):
     eq, inv = sv.get("eq") or {}, sv.get("inv") or []
     out = {"cls": str(sv.get("cls", "knight"))[:16]}
-    if out["cls"] == "mage":
-        out["p"] = str(sv.get("path") or "")[:16]      # v272: fire or ice is drawn from his own path, not the viewer's
+    out["p"] = str(sv.get("path") or "")[:16]          # v272 mage; v371 every class — sets and effects follow his own path, not the viewer's
     for k, slot in (("w", "weapon"), ("a", "armor"), ("h", "helmet"), ("b", "boots")):
         it = next((i for i in inv if isinstance(i, dict) and i.get("slot") == slot and eq.get(slot) == i.get("uid")), None)
         if it:
@@ -2631,13 +2840,24 @@ def _fight(a_uid, b_uid, seed):
 def _duel_pm(uid, txt, btn=None):
     """btn = (text, start param). v241: a group message had «Посмотреть дуэль» — now each message gets its own button."""
     bt, sp = btn or ("Посмотреть дуэль", "duels")
+    kb = {"inline_keyboard": [[{"text": bt, "url": app_link(sp) if sp else app_link()}]]}
     try:
-        tg("sendMessage", chat_id=uid, text=txt,
-           reply_markup={"inline_keyboard": [[{"text": bt, "url": app_link(sp) if sp else app_link()}]]})
+        tg("sendMessage", chat_id=uid, text=txt, parse_mode="HTML", disable_web_page_preview=True, reply_markup=kb)
     except Exception as e:
+        if isinstance(e, urllib.error.HTTPError) and e.code == 400:   # v344: markup Telegram refuses must not lose the message — plain text instead
+            try:
+                tg("sendMessage", chat_id=uid, text=_html.unescape(_re.sub(r"</?b>", "", txt)), disable_web_page_preview=True, reply_markup=kb)
+                return
+            except Exception as e2:
+                e = e2
         log.info("duel pm to %s: %s", uid, e)
 
+def _E(s):
+    """v344: player-written text (names, clans, prizes) inside an HTML notification."""
+    return _html.escape(str(s), quote=False)
+
 def _tell(uid, txt, btn=None):
+    """v344: the text is HTML — a bold title, an empty line, the details; every name in it goes through _E()."""
     pm = db.execute("SELECT can_pm FROM players WHERE id=?", (uid,)).fetchone()
     if pm and pm[0]:
         threading.Thread(target=_duel_pm, args=(uid, txt, btn), daemon=True).start()
@@ -2717,7 +2937,7 @@ def _duel_msgs(did):
 
 def _duel_caption(R):
     w, l = (R["from"], R["to"]) if R["win"] == 0 else (R["to"], R["from"])
-    cls = {"knight": "Рыцарь", "gunner": "Стрелок", "necro": "Некромант", "assassin": "Ассасин", "gladiator": "Гладиатор", "mage": "Маг", "samurai": "Самурай"}.get(w.get("cls"), "Герой")
+    cls = {"knight": "Рыцарь", "gunner": "Стрелок", "necro": "Некромант", "assassin": "Ассасин", "gladiator": "Гладиатор", "mage": "Маг", "samurai": "Самурай", "shaman": "Шаман", "executioner": "Палач", "fairy": "Фея", "pistoleer": "Пистольер", "candle": "Свечник"}.get(w.get("cls"), "Герой")
     return f"🏆 Победитель дуэли: {w.get('name', 'Игрок')} ({cls}, {w.get('level', '?')} ур.)\n⚔️ {w.get('name', 'Игрок')} против {l.get('name', 'Игрок')}"
 
 def duel_announce(did, R, photo=None):
@@ -2735,7 +2955,7 @@ def duel_announce(did, R, photo=None):
             log.info("duel card edit: %s", e)
     if pm and not photo:
         try:
-            tg("editMessageText", chat_id=pm[0], message_id=pm[1], text="⚔️ Дуэль окончена!\n" + cap, reply_markup=kb)
+            tg("editMessageText", chat_id=pm[0], message_id=pm[1], parse_mode="HTML", text="⚔️ <b>Дуэль окончена!</b>\n\n" + _E(cap), reply_markup=kb)
         except Exception as e:
             log.info("duel pm edit: %s", e)
 
@@ -2802,8 +3022,8 @@ def duel_accept(user, body):
         db.execute("UPDATE duels SET result=?, done_at=? WHERE id=?", (json.dumps(R), time.time(), did))
         db.commit()
         name = R["to"]["name"]
-    _tell(fu, f"⚔️ {name} принял твой вызов на дуэль — " + ("ты проиграл. Отомсти!" if won else "ты победил! 🏆")
-          + "\nОткрой игру, чтобы посмотреть бой и забрать награду.")
+    _tell(fu, f"⚔️ <b>{_E(name)} принял твой вызов!</b>\n\n" + ("Ты проиграл — отомсти!" if won else "🏆 Ты победил!")
+          + "\n\nОткрой игру: посмотри бой и забери награду.")
     threading.Thread(target=duel_announce, args=(did, R), daemon=True).start()
     return 200, {"ok": True, "id": did, "from": R["from"], "to": R["to"], "result": R, "side": 1, "reward": {"gold": gold}}
 
@@ -2819,7 +3039,7 @@ def duel_decline(user, body):
         db.commit()
         fu = r[0]
         name = (db.execute("SELECT name FROM players WHERE id=?", (uid,)).fetchone() or ("Игрок",))[0]
-    _tell(fu, f"🛡 {name} отказался от дуэли.")
+    _tell(fu, f"🛡 <b>{_E(name)} отказался от дуэли</b>")
     return 200, {"ok": True}
 
 def duel_cancel(user, body):
@@ -2882,7 +3102,7 @@ def duel_direct(user, body):
 
 def _duel_invite_pm(uid, name, did):
     try:
-        r = tg("sendMessage", chat_id=uid, text=f"⚔️ {name} вызывает тебя на дуэль! Примешь вызов?",
+        r = tg("sendMessage", chat_id=uid, parse_mode="HTML", text=f"⚔️ <b>Вызов на дуэль!</b>\n\n{_E(name)} вызывает тебя на бой. Примешь?",
                reply_markup={"inline_keyboard": [[{"text": "⚔️ Ответить на вызов", "url": app_link("duel_" + did)}]]})
         with db_lock:
             db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", ("dpm:" + did, json.dumps([uid, r["result"]["message_id"]])))
@@ -3009,8 +3229,8 @@ def ghost_fight(user, body):
         db.commit()
         me = R["from"]["name"]
     ghost_won = R["win"] == 1
-    _tell(gid, f"👻 {me} встретил твоего призрака на {off[0]} этаже — " + ("призрак победил! 🏆" if ghost_won else "и одолел его.")
-          + "\nЗагляни в игру: за бой призрака тебе положено немного золота.")
+    _tell(gid, f"👻 <b>Твой призрак принял бой</b>\n\n{_E(me)} встретил его на <b>{off[0]} этаже</b> — " + ("🏆 призрак победил!" if ghost_won else "и одолел его.")
+          + "\n\nЗагляни в игру: за бой призрака тебе положено немного золота.")
     return 200, {"ok": True, "id": did, "from": R["from"], "to": R["to"], "result": R, "side": 0, "room": off[0]}
 
 # ---------------------------------------------------------------- stars: bought by the player, never earned in the game
@@ -3133,7 +3353,7 @@ def stars_paid(msg):
         db.commit()
     log.info("stars paid: %s +%s (%s)", uid, n, charge)
     try:
-        tg("sendMessage", chat_id=msg["chat"]["id"], text=f"Оплата прошла: +{n} ★ на счёт героя. Возвращайся в башню!",
+        tg("sendMessage", chat_id=msg["chat"]["id"], parse_mode="HTML", text=f"⭐ <b>Оплата прошла: +{n} ★</b>\n\nЗвёзды на счёте героя. Возвращайся в башню!",
            reply_markup={"inline_keyboard": [[{"text": "Войти в башню", "web_app": {"url": WEBAPP_URL}}]]})
     except Exception as e:
         log.info("paid note: %s", e)
@@ -3363,11 +3583,16 @@ def _luck_one():
         a = other([]); b = other([a]); c = other([a, b]); syms = [a, b, c]; prize = {"gold": 1}
     return {"k": k, "syms": syms, "prize": prize}
 
+LUCK_ROOM = 51
+
 def luck_spin(user, body):
     n = 10 if as_int(body.get("n"), 1, 10) >= 10 else 1
     cost, uid, day = (20 if n == 10 else 2), user["id"], day_id()
     with db_lock:
         bal = (db.execute("SELECT stars FROM players WHERE id=?", (uid,)).fetchone() or (0,))[0] or 0
+        rm = (db.execute("SELECT room FROM players WHERE id=?", (uid,)).fetchone() or (0,))[0] or 0
+        if rm < LUCK_ROOM and uid not in ADMIN_IDS:      # v300: the machine opens from floor 51
+            return 200, dict(_stars_state(uid), ok=False, reason="room", need_room=LUCK_ROOM, left=0)
         k = f"luck:{uid}:{day}"
         used = as_int((db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone() or ("0",))[0])
         if used + n > LUCK_LIMIT:
@@ -3424,17 +3649,47 @@ def stars_skip(user, body=None):
 # Rewards scale with the player's floor: G is about ten fights of gold, X about five fights of experience.
 db.execute("CREATE TABLE IF NOT EXISTS quest_claims(uid INTEGER, qid TEXT, period INTEGER, ts REAL, PRIMARY KEY(uid, qid, period))")
 db.commit()
-QUESTS = [
+# v288: daily quests change every day. Two stay every day (login, 10 skips); five more come from the pool below, one per
+# group (rooms, fights, people, workshop) plus one extra from any group — the same set for everyone on a given day.
+# A goal may be a number or "gold": about thirty fights of gold at the player's floor.
+QUESTS_FIXED = [
     # id, daily, title, goal, reward {skips, G, X, cores}
     ("d_login",   1, "Зайти в игру",                    1,   {"skips": 1, "G": 1, "X": 1}),
-    ("d_win10",   1, "Пройти 10 комнат за сегодня",     10,  {"skips": 1, "G": 2, "X": 1}),
-    ("d_win30",   1, "Пройти 30 комнат за сегодня",     30,  {"skips": 2, "G": 4, "X": 2}),
-    ("d_duel",    1, "Сыграть дуэль",                   1,   {"G": 2, "X": 1, "cores": 1}),
-    ("d_elite5",  1, "Пройти 5 элитных этажей",         5,   {"skips": 1, "G": 3, "X": 2, "cores": 1}),
-    ("d_boss2",   1, "Убить 2 боссов",                  2,   {"skips": 2, "G": 5, "X": 4, "cores": 2}),
-    ("d_share",   1, "Позвать друга: кто-то зашёл по твоей ссылке", 1, {"skips": 1, "G": 2, "X": 1, "cores": 1}),
     # v239: was the one-time «a_skip10»; daily now, so buying is worth it every day (100 stays a one-time achievement)
     ("d_skip10",  1, "Купить 10 пропусков отдыха за сегодня", 10, {"skips": 5, "G": 10, "X": 3, "cores": 2}),
+]
+QPOOL = {
+    "rooms": [
+        ("d_win10",   1, "Пройти 10 комнат за сегодня",     10,  {"skips": 1, "G": 2, "X": 1}),
+        ("d_win30",   1, "Пройти 30 комнат за сегодня",     30,  {"skips": 2, "G": 4, "X": 2}),
+        ("d_win50",   1, "Пройти 50 комнат за сегодня",     50,  {"skips": 3, "G": 6, "X": 3, "cores": 1}),
+        ("d_kill100", 1, "Убить 100 монстров",              100, {"skips": 1, "G": 3, "X": 2}),
+        ("d_kill300", 1, "Убить 300 монстров",              300, {"skips": 2, "G": 6, "X": 4, "cores": 1}),
+    ],
+    "fights": [
+        ("d_elite3",  1, "Пройти 3 элитных этажа",          3,   {"skips": 1, "G": 2, "X": 2}),
+        ("d_elite5",  1, "Пройти 5 элитных этажей",         5,   {"skips": 1, "G": 3, "X": 2, "cores": 1}),
+        ("d_boss1",   1, "Убить босса",                     1,   {"skips": 1, "G": 3, "X": 2, "cores": 1}),
+        ("d_boss2",   1, "Убить 2 боссов",                  2,   {"skips": 2, "G": 5, "X": 4, "cores": 2}),
+        ("d_gold",    1, "Заработать золото: 30 боёв на твоём этаже", "gold", {"skips": 1, "G": 3, "X": 2}),
+    ],
+    "people": [
+        ("d_duel",    1, "Сыграть дуэль",                   1,   {"G": 2, "X": 1, "cores": 1}),
+        ("d_duelw",   1, "Выиграть дуэль",                  1,   {"skips": 1, "G": 3, "X": 2, "cores": 1}),
+        ("d_duel3",   1, "Сыграть 3 дуэли",                 3,   {"skips": 1, "G": 4, "X": 2, "cores": 1}),
+        ("d_share",   1, "Позвать друга: кто-то зашёл по твоей ссылке", 1, {"skips": 1, "G": 2, "X": 1, "cores": 1}),
+        ("d_group",   1, "Победить группового босса",       1,   {"skips": 2, "G": 4, "X": 3, "cores": 1}),
+        ("d_wboss",   1, "Сразиться с общим боссом",        1,   {"skips": 2, "G": 5, "X": 3, "cores": 2}),
+    ],
+    "craft": [
+        ("d_fuse2",   1, "Сделать 2 слияния в кузнице",     2,   {"G": 3, "X": 1, "cores": 1}),
+        ("d_upg3",    1, "Заточить вещь 3 раза",            3,   {"skips": 1, "G": 3, "X": 1}),
+        ("d_items15", 1, "Найти 15 вещей",                  15,  {"skips": 1, "G": 2, "X": 2}),
+        ("d_wheel",   1, "Крутануть колесо фортуны",        1,   {"G": 2, "X": 1}),
+        ("d_mb",      1, "Сыграть в бойне",                 1,   {"skips": 1, "G": 3, "X": 2, "cores": 1}),
+    ],
+}
+QUESTS_ACH = [
     ("a_invite1", 0, "Пригласить друга",                1,   {"skips": 3, "G": 5, "X": 2}),
     ("a_invite3", 0, "Пригласить трёх друзей",          3,   {"skips": 10, "G": 10, "X": 5, "cores": 3}),
     ("a_skip1",   0, "Купить пропуск отдыха",           1,   {"skips": 3, "G": 5, "X": 2, "cores": 1}),
@@ -3442,6 +3697,30 @@ QUESTS = [
     ("a_duel10",  0, "Выиграть 10 дуэлей",              10,  {"skips": 5, "G": 10, "X": 5, "cores": 3}),
     ("a_channel", 0, "Подписаться на канал eBashnya (@yourebashnya)", 1,   {"skips": 3, "G": 5, "X": 2, "cores": 1}),
 ]
+QUESTS = QUESTS_FIXED + [q for g in QPOOL.values() for q in g] + QUESTS_ACH
+# save counters the daily quests count from (today's value minus the value at the first save of the day)
+Q_FIELDS = ("ekills", "bkills", "kills", "goldTotal", "items", "fuse", "upg", "wheel", "mb")
+
+def q_today(day=None, lv=None):
+    """Today's daily quests: the fixed two, then one from each group and one more, by a shuffle seeded with the day.
+    A hero below the first world boss (level 25) never gets its quest: the same draw goes on without it."""
+    import random as _r
+    rnd = _r.Random(day if day is not None else q_day())
+    picked = []
+    rest = []
+    for g in ("rooms", "fights", "people", "craft"):
+        pool = [q for q in QPOOL[g] if not (q[0] == "d_wboss" and lv is not None and lv < 25)]
+        rnd.shuffle(pool)
+        picked.append(pool[0])
+        rest += pool[1:]
+    # the extra one: not a second quest of the same kind as one already picked (win10 + win30 counts the same rooms)
+    fam = lambda q: q[0].rstrip("0123456789")
+    rest = [q for q in rest if fam(q) not in {fam(p) for p in picked}]
+    rnd.shuffle(rest)
+    if rest:
+        picked.append(rest[0])
+    return QUESTS_FIXED[:1] + picked + QUESTS_FIXED[1:]
+
 QMAP = {q[0]: q for q in QUESTS}
 
 def q_day(now=None):
@@ -3463,6 +3742,12 @@ def _qbase_f(uid, field):
     db.execute("INSERT OR IGNORE INTO kv(k, v) VALUES(?,?)", (k, str(v)))
     return v
 
+def _qbase_all(uid):
+    """Today's starting points for every counter the daily quests use. Caller holds db_lock."""
+    _qbase(uid)
+    for f in Q_FIELDS:
+        _qbase_f(uid, f)
+
 def _qbase(uid):
     """Won fights at the start of today (from the save): the daily «rooms» quests count from here. Caller holds db_lock."""
     k = f"qb:{uid}:{q_day()}"
@@ -3476,9 +3761,24 @@ def _qbase(uid):
     db.execute("INSERT OR IGNORE INTO kv(k, v) VALUES(?,?)", (k, str(w)))
     return w
 
+def _q_room(uid):
+    return max(1, (db.execute("SELECT room FROM players WHERE id=?", (uid,)).fetchone() or (1,))[0] or 1)
+
+# v312: early on a day of quests paid more gold than the whole climb (on floor 94 ~50 000 against ~22 000 for floors 1–94).
+# Quest gold is now cut on the low floors and the cut fades out: ×0.6 on floor 1, ×0.79 on 94, ×0.9 on 150, as before from 200.
+# The «gold» quest goal counts real fights (a fight pays (8 + floor·3.2)·0.65, GOLD_K in the game) — thirty of them, as it says.
+Q_GOLD_K = 0.65
+def Q_EARLY(room):
+    return 0.6 + 0.4 * min(1.0, room / 200)
+
+def _q_goal(uid, goal):
+    if goal == "gold":
+        return round((8 + _q_room(uid) * 3.2) * Q_GOLD_K * 30)      # thirty real fights of gold, as the quest says
+    return goal
+
 def _q_reward(uid, rw):
-    room = max(1, (db.execute("SELECT room FROM players WHERE id=?", (uid,)).fetchone() or (1,))[0] or 1)
-    G = round((8 + room * 3.2) * 10)
+    room = _q_room(uid)
+    G = round((8 + room * 3.2) * 10 * Q_EARLY(room))
     X = round((18 + room * 7 + room * room * 0.05) * 1)  # v191: one ordinary fight per unit (was 5)
     return {"skips": rw.get("skips", 0), "gold": G * rw.get("G", 0), "xp": X * rw.get("X", 0), "cores": rw.get("cores", 0)}
 
@@ -3491,9 +3791,15 @@ def _q_progress(uid):
     won_today = 0 if base is None else max(0, wins_now - base)
     duels_today = db.execute("""SELECT COUNT(*) FROM duels WHERE result IS NOT NULL AND done_at>=?
                                 AND (from_uid=? OR to_uid=?)""", (t0, uid, uid)).fetchone()[0]
-    invites = db.execute("SELECT COUNT(*) FROM players WHERE ref_by=?", (uid,)).fetchone()[0]
-    bought = db.execute("SELECT COALESCE(SUM(n),0) FROM star_ledger WHERE uid=? AND what='skips'", (uid,)).fetchone()[0]
-    bought_today = db.execute("SELECT COALESCE(SUM(n),0) FROM star_ledger WHERE uid=? AND what='skips' AND ts>=?", (uid, t0)).fetchone()[0]
+    # v315: after a wipe (everyone's or his own) the quests start over, so what counts is bought and invited AFTER it — the
+    # purchases and friends of the last season had already paid their quests and achievements once
+    w0 = _wipe_of(uid) / 1000.0
+    try:
+        invites = db.execute("SELECT COUNT(*) FROM players WHERE ref_by=? AND first_seen>=?", (uid, w0)).fetchone()[0]
+    except Exception:
+        invites = db.execute("SELECT COUNT(*) FROM players WHERE ref_by=?", (uid,)).fetchone()[0]
+    bought = db.execute("SELECT COALESCE(SUM(n),0) FROM star_ledger WHERE uid=? AND what='skips' AND ts>=?", (uid, w0)).fetchone()[0]
+    bought_today = db.execute("SELECT COALESCE(SUM(n),0) FROM star_ledger WHERE uid=? AND what='skips' AND ts>=?", (uid, max(t0, w0))).fetchone()[0]
     dw = 0
     for fu, res in db.execute("SELECT from_uid, result FROM duels WHERE result IS NOT NULL AND (from_uid=? OR to_uid=?)", (uid, uid)):
         try:
@@ -3507,8 +3813,26 @@ def _q_progress(uid):
         return 0 if b is None else max(0, as_int((sv.get("st") or {}).get(field), 0, 10**9) - b)
     hits = db.execute("SELECT COUNT(*) FROM ref_hits WHERE inviter=? AND day=?", (uid, day)).fetchone()[0]
     chan = 1 if db.execute("SELECT 1 FROM kv WHERE k=?", (f"chan:{uid}",)).fetchone() else 0
-    return {"d_login": 1, "d_win10": won_today, "d_win30": won_today, "d_duel": duels_today,
-            "d_elite5": today("ekills"), "d_boss2": today("bkills"), "d_share": hits, "a_channel": chan,
+    dw_today = 0
+    for fu, res in db.execute("SELECT from_uid, result FROM duels WHERE result IS NOT NULL AND done_at>=? AND (from_uid=? OR to_uid=?)",
+                              (t0, uid, uid)):
+        try:
+            win = json.loads(res).get("win")
+        except (ValueError, AttributeError):
+            continue
+        if (fu == uid and win == 0) or (fu != uid and win == 1):
+            dw_today += 1
+    group = db.execute("SELECT COUNT(*) FROM gr_claims WHERE uid=? AND day=?", (uid, day)).fetchone()[0]
+    try:       # world-boss fights today (won or lost): the member list holds [uid, joined, seen]
+        wb = db.execute("SELECT COUNT(*) FROM wb_lobby WHERE status='done' AND done_at>=? AND members LIKE ?", (t0, f"%[{uid},%")).fetchone()[0]
+    except Exception:
+        wb = 0
+    ek, bk = today("ekills"), today("bkills")
+    return {"d_login": 1, "d_win10": won_today, "d_win30": won_today, "d_win50": won_today, "d_duel": duels_today, "d_duel3": duels_today,
+            "d_duelw": dw_today, "d_kill100": today("kills"), "d_kill300": today("kills"), "d_gold": today("goldTotal"),
+            "d_elite3": ek, "d_elite5": ek, "d_boss1": bk, "d_boss2": bk, "d_share": hits, "a_channel": chan,
+            "d_group": group, "d_wboss": wb, "d_fuse2": today("fuse"), "d_upg3": today("upg"), "d_items15": today("items"),
+            "d_wheel": today("wheel"), "d_mb": today("mb"),
             "a_invite1": invites, "a_invite3": invites, "a_skip1": bought, "d_skip10": bought_today, "a_skip100": bought, "a_duel10": dw}
 
 def _q_list(uid):
@@ -3516,9 +3840,11 @@ def _q_list(uid):
     prog = _q_progress(uid)
     claimed = {(q, p) for q, p in db.execute("SELECT qid, period FROM quest_claims WHERE uid=? AND (period=? OR period=0)", (uid, day))}
     out = []
-    for qid, daily, title, goal, rw in QUESTS:
+    sv = _save_of(uid) or {}
+    for qid, daily, title, goal, rw in q_today(day, as_int(sv.get("level"), 1, 10**6)) + QUESTS_ACH:
         per = day if daily else 0
         n = prog.get(qid, 0)
+        goal = _q_goal(uid, goal)
         out.append({"id": qid, "daily": daily, "title": title, "goal": goal, "n": min(n, goal), "done": n >= goal,
                     "claimed": (qid, per) in claimed, "reward": _q_reward(uid, rw)})
         if qid == "a_channel" and n < goal:
@@ -3630,10 +3956,10 @@ def chan_loop():
                     if m:
                         db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (f"chan:{uid}", "1"))
                     db.commit()
-                text = ("✅ Подписка на канал подтверждена! Награда за задание ждёт в игре: «Задания» → «Забрать»." if m else
-                        "Подписки на канал не видно — задание «Подписаться на канал» не засчитано. Подпишись и нажми «Перейти» ещё раз.")
+                text = ("✅ <b>Подписка подтверждена!</b>\n\nНаграда за задание ждёт в игре: «Задания» → «Забрать»." if m else
+                        "❌ <b>Подписки не видно</b>\n\nЗадание «Подписаться на канал» не засчитано. Подпишись и нажми «Перейти» ещё раз.")
                 try:
-                    tg("sendMessage", chat_id=uid, text=text, reply_markup={"inline_keyboard": [[{"text": "Войти в башню", "web_app": {"url": WEBAPP_URL}}]]})
+                    tg("sendMessage", chat_id=uid, text=text, parse_mode="HTML", reply_markup={"inline_keyboard": [[{"text": "Войти в башню", "web_app": {"url": WEBAPP_URL}}]]})
                 except Exception as e:
                     log.info("channel note to %s not sent: %s", uid, e)
         except Exception as e:
@@ -3651,8 +3977,12 @@ def quests_claim(user, body):
             db.commit()
         return 200, {"ok": False, "reason": "left"}
     with db_lock:
+        lv = as_int((_save_of(uid) or {}).get("level"), 1, 10**6)
+    if q[1] and q not in q_today(lv=lv):
+        return 200, {"ok": False, "reason": "not today"}
+    with db_lock:
         prog = _q_progress(uid)
-        if prog.get(qid, 0) < q[3]:
+        if prog.get(qid, 0) < _q_goal(uid, q[3]):
             db.commit()
             return 200, {"ok": False, "reason": "not done"}
         per = q_day() if q[1] else 0
@@ -3745,13 +4075,13 @@ def _gr_pick_note(L):
     return out
 
 def _gr_send_note(gid, b, host_name, free, who):
-    text = (f"👥 {host_name} собирает группу на босса «{gr_boss_name(b)}» ({b} ур.).\n"
-            f"Свободно мест: {free} из {GR_MAX}. Награда — по вкладу в урон.")
+    text = (f"👥 <b>Группа на босса!</b>\n\n{_E(host_name)} собирает группу на «{_E(gr_boss_name(b))}», <b>{b} ур.</b>\n\n"
+            f"Свободно мест: <b>{free} из {GR_MAX}</b>. Награда — по вкладу в урон.")
     kb = {"inline_keyboard": [[{"text": "⚔️ Вступить в группу", "url": app_link("gr_" + gid)}],
                               [{"text": "🔕 Не присылать о группах", "callback_data": "grm:off"}]]}
     sent = []
     for pid in who:
-        r = tg_try("sendMessage", chat_id=pid, text=text, reply_markup=kb)
+        r = tg_try("sendMessage", chat_id=pid, text=text, parse_mode="HTML", reply_markup=kb)
         if r and r.get("ok"):
             sent.append([pid, r["result"]["message_id"]])
         elif r and r.get("error_code") == 403:  # blocked the bot: stop writing to him
@@ -3925,7 +4255,7 @@ def gr_join(user, body):
             left = _gr_stale_close(L)
             db.commit()
             for m in left:
-                _tell(m, f"🛡 Группа на босса {L['b']} уровня закрыта: её создатель уже перерос этого босса. Собери свою!", ("Открыть игру", ""))
+                _tell(m, f"🛡 <b>Группа закрыта</b>\n\nГруппа на босса <b>{L['b']} уровня</b> распущена: её создатель уже перерос этого босса.\n\nСобери свою!", ("Открыть игру", ""))
             return 200, {"ok": False, "reason": "closed"}
         L["members"].append(uid)
         db.execute("UPDATE gr_lobby SET members=? WHERE id=?", (json.dumps(L["members"]), gid))
@@ -3936,7 +4266,7 @@ def gr_join(user, body):
         db.commit()
         host = L["host"]
         name = (db.execute("SELECT name FROM players WHERE id=?", (uid,)).fetchone() or ("Игрок",))[0]
-    _tell(host, f"🛡 {name} вступил в твою группу на босса {L['b']} уровня ({len(L['members'])}/{GR_MAX}).", ("🛡 Открыть группу", "gr_" + gid))
+    _tell(host, f"🛡 <b>{_E(name)} в твоей группе</b>\n\nБосс <b>{L['b']} уровня</b> · бойцов: <b>{len(L['members'])}/{GR_MAX}</b>", ("🛡 Открыть группу", "gr_" + gid))
     return 200, v
 
 def gr_leave(user, body):
@@ -4089,7 +4419,7 @@ def gr_start(user, body):
             threading.Thread(target=gr_note_done, args=(gid, "Эта группа закрыта."), daemon=True).start()
             others = [m for m in L["members"] if m > 0 and m != uid]
             for m in others:
-                _tell(m, f"🛡 Группа на босса {L['b']} уровня закрыта: её создатель не может биться с этим боссом сегодня. Собери свою!", ("Открыть игру", ""))
+                _tell(m, f"🛡 <b>Группа закрыта</b>\n\nГруппа на босса <b>{L['b']} уровня</b> распущена: её создатель не может биться с этим боссом сегодня.\n\nСобери свою!", ("Открыть игру", ""))
             return 200, {"ok": False, "reason": "hostout"}
         if drop:
             L["members"] = [m for m in L["members"] if m not in drop]
@@ -4127,7 +4457,7 @@ def gr_start(user, body):
         members = list(L["members"])
     for m in members:
         if m != uid and m > 0:
-            _tell(m, f"🛡 Группа вышла на босса {L['b']} уровня — " + ("победа! Открой игру, чтобы посмотреть бой и забрать награду." if R.get("win") else "босс оказался сильнее. Соберитесь ещё раз!"), ("🛡 Посмотреть бой", "gr_" + L["id"]))
+            _tell(m, f"🛡 <b>Бой с боссом {L['b']} уровня окончен</b>\n\nОткрой игру и посмотри, чем всё закончилось.", ("🛡 Посмотреть бой", "gr_" + L["id"]))   # v314: no spoiler
     return 200, v
 
 def gr_claim(user, body):
@@ -4182,8 +4512,1087 @@ def gr_mine(user):
         lv, _ = _gr_level(uid)
         db.commit()
     for m, b in stale_tell:
-        _tell(m, f"🛡 Группа на босса {b} уровня закрыта: её создатель уже перерос этого босса. Собери свою!", ("Открыть игру", ""))
+        _tell(m, f"🛡 <b>Группа закрыта</b>\n\nГруппа на босса <b>{b} уровня</b> распущена: её создатель уже перерос этого босса.\n\nСобери свою!", ("Открыть игру", ""))
     return 200, {"ok": True, "done": done, "open": open_, "recent": fresh[:8], "level": lv, "bosses": gr_for(lv) if lv else []}
+
+
+# ---------------------------------------------------------------- WORLD BOSS («Общий босс», v288): 8–10 heroes, one queue per boss
+# Boss levels 50, 100, 150… (every 50, must match the game's wbLevels); a hero may come from 25 levels below the boss to 30 above.
+# The queue is always open: the fight starts 30 seconds after the 8th hero stands in it (at once with 10). A hero who waits
+# longer than WB_IDLE without the game open drops out of the queue. A WIN pays once a day per player (any boss).
+WB_LO, WB_HI, WB_MIN, WB_MAX = 25, 30, 8, 10
+WB_WAIT, WB_IDLE = 30, 20 * 60
+WB_BOT = 10**12
+db.execute("""CREATE TABLE IF NOT EXISTS wb_lobby(id TEXT PRIMARY KEY, b INTEGER, members TEXT, created REAL DEFAULT 0, status TEXT DEFAULT 'open',
+  start_at REAL DEFAULT 0, result TEXT, done_at REAL DEFAULT 0)""")
+db.execute("""CREATE TABLE IF NOT EXISTS wb_claims(uid BIGINT, day INTEGER, b INTEGER, lobby TEXT, reward TEXT, claimed INTEGER DEFAULT 0,
+  PRIMARY KEY(uid, day))""")
+db.execute("CREATE INDEX IF NOT EXISTS wb_lobby_st ON wb_lobby(status, b)")
+try:   # v338: when the win was — the world boss may be fought again 6 hours after a win (was: once a day)
+    db.execute("ALTER TABLE wb_claims ADD COLUMN at REAL DEFAULT 0")
+except Exception:
+    pass
+db.commit()
+WB_CD = 6 * 3600
+
+def wb_levels(up_to):
+    return list(range(50, up_to + 1, 50))
+
+def wb_for(lv):
+    return [b for b in wb_levels(lv + WB_LO + 50) if b - WB_LO <= lv <= b + WB_HI]
+
+WB_NAMES = ["Минотавр", "Король Пепла", "Повелитель бездны", "Лич", "Огненный повелитель", "Призрак Принцессы", "Король Скелетов", "Королева пауков"]
+def wb_boss_name(b):
+    return WB_NAMES[(b // 50 - 1) % len(WB_NAMES)]
+
+def _wb_row(wid):
+    r = db.execute("SELECT id, b, members, created, status, start_at, result, done_at FROM wb_lobby WHERE id=?", (wid,)).fetchone()
+    if not r:
+        return None
+    try:
+        mem = json.loads(r[2] or "[]")
+    except ValueError:
+        mem = []
+    return {"id": r[0], "b": r[1], "members": mem, "created": r[3], "status": r[4], "start_at": r[5] or None, "result": r[6], "done_at": r[7]}
+
+def _wb_open(b):
+    """The open queue of this boss (made when there is none). Caller holds db_lock."""
+    r = db.execute("SELECT id FROM wb_lobby WHERE b=? AND status='open' ORDER BY created LIMIT 1", (b,)).fetchone()
+    if r:
+        return _wb_row(r[0])
+    wid = "w" + base64.urlsafe_b64encode(os.urandom(6)).decode().replace("-", "x").replace("_", "y")
+    db.execute("INSERT INTO wb_lobby(id, b, members, created) VALUES(?,?,?,?)", (wid, b, "[]", time.time()))
+    return _wb_row(wid)
+
+def _wb_put(L):
+    """Members are [uid, joined, seen]; the countdown starts at WB_MIN and stops if the queue falls below it."""
+    n = len(L["members"])
+    if n >= WB_MAX:
+        L["start_at"] = min(L["start_at"] or time.time(), time.time())
+    elif n >= WB_MIN:
+        L["start_at"] = L["start_at"] or time.time() + WB_WAIT
+    else:
+        L["start_at"] = None
+    db.execute("UPDATE wb_lobby SET members=?, start_at=? WHERE id=?", (json.dumps(L["members"]), L["start_at"] or 0, L["id"]))
+
+def _wb_cd_left(uid):
+    """v338: seconds until this player may fight the world boss again (6 h after his last win; 0 = now)."""
+    r = db.execute("SELECT MAX(at) FROM wb_claims WHERE uid=?", (uid,)).fetchone()
+    at = (r[0] or 0) if r else 0
+    return max(0, int(at + WB_CD - time.time())) if at else 0
+
+def _wb_won_today(uid):
+    return _wb_cd_left(uid) > 0
+
+def _wb_src(e):
+    """A member's hero: his own, or for a test bot (negative id) the real hero it copies (entry's 4th field)."""
+    return e[0] if e[0] >= 0 else (e[3] if len(e) > 3 else 0)
+
+def _wb_save_of(e):
+    return _save_of(_wb_src(e))
+
+def _wb_card(e):
+    m, src = e[0], _wb_src(e)
+    sv = _save_of(src)
+    c = _card(src, sv) if sv else {"name": "Игрок", "cls": "knight", "level": 1, "look": {"cls": "knight"}}
+    if m < 0:
+        c["name"] = "Бот · " + str(c.get("name", "Игрок"))
+        c["bot"] = 1
+    c["uid"] = m
+    return {k: c.get(k) for k in ("uid", "name", "cls", "level", "look", "bot") if c.get(k) is not None}
+
+def _wb_prune(L):
+    """Drop who left the game open too long ago, or no longer fits. Caller holds db_lock. True when something changed."""
+    now, keep = time.time(), []
+    for e in L["members"]:
+        m = e[0]
+        if m >= 0:
+            lv = (_gr_level(m)[0])
+            if now - e[2] > WB_IDLE or not (L["b"] - WB_LO <= lv <= L["b"] + WB_HI) or _wb_won_today(m) or is_flagged(m):
+                continue
+        keep.append(e)
+    if len(keep) != len(L["members"]):
+        L["members"] = keep
+        _wb_put(L)
+        return True
+    return False
+
+def _wb_run(L):
+    """The countdown is over: the fight is computed now. Caller holds db_lock; returns who to tell."""
+    _wb_prune(L)
+    if len(L["members"]) < WB_MIN:
+        return []
+    db.execute("UPDATE wb_lobby SET status='fighting' WHERE id=? AND status='open'", (L["id"],))
+    db.commit()
+    mem = [e[0] for e in L["members"]]
+    saves = [_wb_save_of(e) for e in L["members"]]
+    if not all(saves):
+        L["members"] = [e for e, sv in zip(L["members"], saves) if sv]
+        _wb_put(L)
+        db.commit()
+        return []
+    seed = _seed("wb" + L["id"])
+    R = engine({"mode": "wb", "saves": saves, "b": L["b"], "seed": seed})
+    if not R:
+        db.execute("UPDATE wb_lobby SET status='open', start_at=? WHERE id=?", (time.time() + WB_WAIT, L["id"]))
+        db.commit()
+        return []
+    R["b"], R["seed"], R["uids"], R["wb"] = L["b"], seed, mem, 1
+    R["cards"] = [_wb_card(e) for e in L["members"]]
+    rws = R.pop("rewards", None) or []
+    if any(m < 0 for m in mem):
+        R["test"] = 1            # with test bots: no reward, the day is not used up
+    day = q_day()
+    if R.get("win") and not R.get("test"):
+        now = time.time()
+        for i, m in enumerate(mem):
+            # v338: one row per win (the «day» key is the win's minute, so several wins a day fit); «at» drives the 6-hour wait
+            db.execute("INSERT OR IGNORE INTO wb_claims(uid, day, b, lobby, reward, claimed, at) VALUES(?,?,?,?,?,0,?)",
+                       (m, int(now // 60), L["b"], L["id"], json.dumps(rws[i] if i < len(rws) else {"gold": 0}), now))
+    R["rewards"] = rws if R.get("win") and not R.get("test") else []
+    db.execute("UPDATE wb_lobby SET status='done', result=?, done_at=? WHERE id=?", (json.dumps(R), time.time(), L["id"]))
+    db.commit()
+    return [(m, R.get("win"), L["id"], L["b"]) for m in mem if m > 0]
+
+def _wb_tell(rows):
+    for m, win, wid, b in rows:
+        # v314: the result is not told — the player finds it out watching the fight
+        _tell(m, f"🐉 <b>Бой с общим боссом окончен</b>\n\n«{_E(wb_boss_name(b))}», {b} ур.\n\nОткрой игру и посмотри, чем всё закончилось.", ("🐉 Посмотреть бой", "wb_" + wid))
+
+def wb_tick():
+    """Start every queue whose countdown is over. Called from the loop and from requests (whichever comes first)."""
+    tell = []
+    with db_lock:
+        due = [r[0] for r in db.execute("SELECT id FROM wb_lobby WHERE status='open' AND start_at>0 AND start_at<=?", (time.time(),))]
+        for wid in due:
+            L = _wb_row(wid)
+            if L and L["status"] == "open":
+                tell += _wb_run(L)
+        db.commit()
+    if tell:
+        _wb_tell(tell)
+
+def wb_loop():
+    while True:
+        time.sleep(3)
+        try:
+            wb_tick()
+        except Exception as e:
+            log.warning("wb loop: %s", e)
+
+def _wb_view(L, uid, full=False):
+    v = {"id": L["id"], "b": L["b"], "name": wb_boss_name(L["b"]), "status": L["status"], "n": len(L["members"]),
+         "in": any(e[0] == uid for e in L["members"]), "members": [_wb_card(e) for e in L["members"]],
+         "start_in": max(0, int((L["start_at"] or 0) - time.time())) if L["start_at"] else None,
+         "lo": L["b"] - WB_LO, "hi": L["b"] + WB_HI, "min": WB_MIN, "max": WB_MAX}
+    if L["status"] == "done" and L["result"]:
+        try:
+            R = json.loads(L["result"])
+        except ValueError:
+            R = None
+        if R:
+            if not full:
+                R.pop("hs", None)
+            v["result"] = R
+            c = db.execute("SELECT claimed FROM wb_claims WHERE uid=? AND lobby=?", (uid, L["id"])).fetchone()
+            if c:
+                v["claimed"] = bool(c[0])
+    return v
+
+def wb_state(user):
+    wb_tick()
+    uid = user["id"]
+    with db_lock:
+        lv, sv = _gr_level(uid)
+        mine = None
+        for (wid,) in db.execute("SELECT id FROM wb_lobby WHERE status IN ('open','fighting')").fetchall():
+            L = _wb_row(wid)
+            for e in L["members"]:
+                if e[0] == uid:
+                    e[2] = time.time()          # the game is open: he is still waiting
+                    db.execute("UPDATE wb_lobby SET members=? WHERE id=?", (json.dumps(L["members"]), wid))
+                    mine = L
+        bosses = []
+        for b in (wb_for(lv) if sv else []):
+            L = _wb_open(b)
+            _wb_prune(L)
+            bosses.append({"b": b, "name": wb_boss_name(b), "n": len(L["members"]), "id": L["id"],
+                           "start_in": max(0, int(L["start_at"] - time.time())) if L["start_at"] else None})
+        recent = []
+        for wid, st, res, at in db.execute("""SELECT id, status, result, done_at FROM wb_lobby WHERE status='done' AND done_at>? AND members LIKE ?
+                                              ORDER BY done_at DESC LIMIT 12""", (time.time() - 2 * 86400, f"%[{uid},%")).fetchall():
+            try:
+                R = json.loads(res or "{}")
+            except ValueError:
+                R = {}
+            if uid not in (R.get("uids") or []):
+                continue
+            c = db.execute("SELECT claimed FROM wb_claims WHERE uid=? AND lobby=?", (uid, wid)).fetchone()
+            recent.append({"id": wid, "b": R.get("b"), "win": bool(R.get("win")), "test": 1 if R.get("test") else 0,
+                           "unclaimed": bool(c and not c[0]), "at": at})
+        v = {"ok": True, "level": lv, "won": _wb_won_today(uid), "cd": _wb_cd_left(uid), "bosses": bosses, "recent": recent[:5],
+             "mine": _wb_view(mine, uid) if mine else None, "lo": WB_LO, "hi": WB_HI, "min": WB_MIN, "max": WB_MAX}
+        db.commit()
+    return 200, v
+
+def wb_join(user, body):
+    if not rate_ok(user["id"], "wb_join"):
+        return SLOW(user["id"], "wb_join")
+    uid, b = user["id"], as_int(body.get("b"), 0, 100000)
+    with db_lock:
+        if is_flagged(uid):
+            return 200, {"ok": False, "reason": "review"}
+        lv, sv = _gr_level(uid)
+        if not sv:
+            return 200, {"ok": False, "reason": "nosave_me"}
+        if b not in wb_for(lv):
+            return 200, {"ok": False, "reason": "level"}
+        if _wb_won_today(uid):
+            return 200, {"ok": False, "reason": "today", "cd": _wb_cd_left(uid)}
+        for (wid,) in db.execute("SELECT id FROM wb_lobby WHERE status='fighting'").fetchall():
+            if any(e[0] == uid for e in _wb_row(wid)["members"]):
+                return 200, {"ok": False, "reason": "fighting"}
+        for (wid,) in db.execute("SELECT id FROM wb_lobby WHERE status='open'").fetchall():   # one queue at a time
+            L = _wb_row(wid)
+            if any(e[0] == uid for e in L["members"]) and L["b"] != b:
+                L["members"] = [e for e in L["members"] if e[0] != uid]
+                _wb_put(L)
+        L = _wb_open(b)
+        _wb_prune(L)
+        if not any(e[0] == uid for e in L["members"]):
+            now = time.time()
+            L["members"].append([uid, now, now])
+            _wb_put(L)
+            n = len(L["members"])
+            if n == WB_MIN:
+                for e in L["members"]:
+                    if e[0] > 0 and e[0] != uid:
+                        _tell(e[0], f"🐉 <b>Бой через {WB_WAIT} секунд!</b>\n\nОчередь на общего босса «{_E(wb_boss_name(b))}» собрана: <b>{n}/{WB_MAX}</b>", ("🐉 Открыть", "wb"))
+        db.commit()
+        v = _wb_view(L, uid)
+        db.commit()
+    if L["start_at"] and L["start_at"] <= time.time():
+        wb_tick()
+    return 200, dict(v, ok=True)
+
+def wb_leave(user, body):
+    uid = user["id"]
+    with db_lock:
+        for (wid,) in db.execute("SELECT id FROM wb_lobby WHERE status='open'").fetchall():
+            L = _wb_row(wid)
+            if any(e[0] == uid for e in L["members"]):
+                L["members"] = [e for e in L["members"] if e[0] != uid]
+                if uid in ADMIN_IDS:             # test bots leave with the admin
+                    L["members"] = [e for e in L["members"] if e[0] >= 0]
+                _wb_put(L)
+        db.commit()
+    return 200, {"ok": True}
+
+def wb_bot(user, body):
+    """Admins only, for testing: a bot (a copy of a real hero of a fitting level, or of the admin) stands in the admin's queue."""
+    uid = user["id"]
+    if uid not in ADMIN_IDS:
+        return 403, {"ok": False, "reason": "admin"}
+    with db_lock:
+        L = None
+        for (wid,) in db.execute("SELECT id FROM wb_lobby WHERE status='open'").fetchall():
+            x = _wb_row(wid)
+            if any(e[0] == uid for e in x["members"]):
+                L = x
+        if not L:
+            return 200, {"ok": False, "reason": "notin"}
+        if len(L["members"]) >= WB_MAX:
+            return 200, {"ok": False, "reason": "full"}
+        taken = {_wb_src(e) for e in L["members"]}
+        lo, hi = L["b"] - WB_LO, L["b"] + WB_HI
+        src = uid
+        for (pid,) in db.execute("SELECT p.id FROM players p JOIN saves s ON s.uid=p.id WHERE p.level BETWEEN ? AND ? ORDER BY RANDOM() LIMIT 40", (lo, hi)).fetchall():
+            if pid not in taken:
+                src = pid
+                break
+        k = 1
+        while any(e[0] == -(WB_BOT + k) for e in L["members"]):
+            k += 1
+        now = time.time()
+        L["members"].append([-(WB_BOT + k), now, now, src])
+        _wb_put(L)
+        db.commit()
+        v = _wb_view(L, uid)
+        db.commit()
+    return 200, dict(v, ok=True)
+
+def wb_get(user, wid):
+    wb_tick()
+    with db_lock:
+        L = _wb_row(str(wid)[:16])
+        if not L:
+            return 404, {"ok": False, "reason": "none"}
+        v = _wb_view(L, user["id"], full=True)
+        db.commit()
+    return 200, dict(v, ok=True)
+
+def wb_claim(user, body):
+    uid, wid = user["id"], str(body.get("id", ""))[:16]
+    with db_lock:
+        r = db.execute("SELECT reward, claimed FROM wb_claims WHERE uid=? AND lobby=?", (uid, wid)).fetchone()
+        if not r:
+            return 200, {"ok": False, "reason": "none"}
+        cur = db.execute("UPDATE wb_claims SET claimed=1 WHERE uid=? AND lobby=? AND claimed=0", (uid, wid))
+        db.commit()
+        if cur.rowcount != 1:
+            return 200, {"ok": False, "reason": "claimed"}
+        try:
+            rw = json.loads(r[0] or "{}")
+        except ValueError:
+            rw = {}
+        if isinstance(rw, dict):
+            _ecr_add(uid, g=as_int(rw.get("gold"), 0, 10**12), c=as_int(rw.get("core"), 0, 10**6), i=1 if rw.get("item") else 0)
+            db.commit()
+    return 200, {"ok": True, "id": wid, "reward": rw}
+
+
+# ---------------------------------------------------------------- CLANS (v288)
+# Any player from CLAN_LV with CLAN_COST gold may found a clan: a name and an emblem from a fixed set of emoji.
+# Others join by search or by the invite link (startapp cl_<id>); the leader may kick; the rating is the sum of the members'
+# best floors. Every new clan is sent to the owners in the bot with its founder and a «Удалить» button (callback wp:cl:<id> —
+# the «wp:» prefix is already relayed to this bot by the main TypeScript bot); «/статистика кланы» lists them all, and the
+# game's admin panel has the same list.
+CLAN_COST, CLAN_LV, CLAN_MAX = 20000, 20, 30
+# v289: clan levels 1–5 by tower bosses the members beat on the way up (not farming); what each level gives every member.
+CLAN_XP = [0, 300, 1500, 5000, 15000]     # v290: clan experience for levels 1..5 (a tower boss gives floor/50)
+CLAN_NEED = [1, 5, 10, 15, 20]            # v290: and at least this many members
+CLAN_PERK = {1: {"rest": 5, "skips": 0, "gold": 0, "xp": 0}, 2: {"rest": 5, "skips": 3, "gold": 0, "xp": 0},
+             3: {"rest": 10, "skips": 3, "gold": 5, "xp": 0}, 4: {"rest": 10, "skips": 6, "gold": 5, "xp": 0},
+             5: {"rest": 35, "skips": 10, "gold": 10, "xp": 10}}   # v329: level 5 — rest −35% (owner)
+CLAN_APPS_MAX = 1                          # v290: one open application per player
+CLAN_EMB = ["🐉", "🔥", "⚔️", "🛡", "👑", "💀", "🐺", "🦅", "🦁", "🐍", "🌙", "☀️", "⚡", "❄️", "🌪", "🏰",
+            "🗡", "🏹", "🔱", "💎", "🍀", "🌹", "🦂", "🕷", "🐻", "🦊", "👁", "☠️", "🌋", "🌊"]
+db.execute("""CREATE TABLE IF NOT EXISTS clans(id TEXT PRIMARY KEY, name TEXT, lname TEXT, emblem TEXT, leader BIGINT, founder BIGINT,
+  created REAL DEFAULT 0, xp INTEGER DEFAULT 0)""")
+try:
+    db.execute("ALTER TABLE clans ADD COLUMN xp INTEGER DEFAULT 0")      # v288 test servers made the table without it
+except Exception:
+    try:
+        db.rollback()
+    except Exception:
+        pass
+db.execute("CREATE TABLE IF NOT EXISTS clan_apps(pk TEXT PRIMARY KEY, clan TEXT, uid BIGINT, ts REAL DEFAULT 0)")
+db.execute("CREATE INDEX IF NOT EXISTS clan_apps_c ON clan_apps(clan)")
+db.execute("CREATE TABLE IF NOT EXISTS clan_members(uid BIGINT PRIMARY KEY, clan TEXT, joined REAL DEFAULT 0)")
+db.execute("CREATE INDEX IF NOT EXISTS clan_members_c ON clan_members(clan)")
+db.commit()
+_CLAN_NAME = _re.compile(r"^[0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё _\-]{1,18}[0-9A-Za-zА-Яа-яЁё]$")
+
+def _clan_of(uid):
+    r = db.execute("SELECT clan FROM clan_members WHERE uid=?", (uid,)).fetchone()
+    return r[0] if r else None
+
+def _clan_row(cid):
+    r = db.execute("SELECT id, name, emblem, leader, founder, created, xp FROM clans WHERE id=?", (cid,)).fetchone()
+    return {"id": r[0], "name": r[1], "emblem": r[2], "leader": r[3], "founder": r[4], "created": r[5], "xp": r[6] or 0} if r else None
+
+def clan_level(xp, n=CLAN_MAX):
+    """Both the experience and the members must reach a level."""
+    return max(1, min(sum(1 for t in CLAN_XP if (xp or 0) >= t), sum(1 for t in CLAN_NEED if (n or 0) >= t)))
+
+def clan_perk_of(uid):
+    """Caller holds db_lock. The perks of the player's clan level ({} outside a clan)."""
+    cid = _clan_of(uid)
+    if not cid:
+        return {}
+    r = db.execute("SELECT xp FROM clans WHERE id=?", (cid,)).fetchone()
+    if not r:
+        return {}
+    lv = clan_level(r[0], _clan_sum(cid)[0])
+    return dict(CLAN_PERK[lv], lv=lv)
+
+def _clan_sum(cid):
+    """Members and rating (sum of their best floors)."""
+    r = db.execute("""SELECT COUNT(*), COALESCE(SUM(p.room), 0) FROM clan_members m LEFT JOIN players p ON p.id=m.uid
+                      WHERE m.clan=?""", (cid,)).fetchone()
+    return int(r[0] or 0), int(r[1] or 0)
+
+def _clan_brief(c):
+    n, rating = _clan_sum(c["id"])
+    lv = clan_level(c.get("xp"), n)
+    return {"id": c["id"], "name": c["name"], "emblem": c["emblem"], "n": n, "max": CLAN_MAX, "rating": rating, "lv": lv,
+            "xp": c.get("xp") or 0, "next": CLAN_XP[lv] if lv < len(CLAN_XP) else None,
+            "need": CLAN_NEED[lv] if lv < len(CLAN_NEED) else None}
+
+def _clan_members(c, uid=0):
+    mem = []
+    for m, name, room, lv, cls in db.execute("""SELECT m.uid, p.name, p.room, p.level, p.cls FROM clan_members m
+                                                LEFT JOIN players p ON p.id=m.uid WHERE m.clan=?""", (c["id"],)):
+        mem.append({"uid": m, "name": name or "Игрок", "room": room or 0, "level": lv or 1, "cls": cls or "", "leader": 1 if m == c["leader"] else 0,
+                    "me": 1 if m == uid else 0})
+    mem.sort(key=lambda x: -x["room"])
+    return mem
+
+def _clan_full(c, uid):
+    v = _clan_brief(c)
+    v.update(members=_clan_members(c, uid), leader=c["leader"] == uid, link=app_link("cl_" + c["id"]), perk=CLAN_PERK[v["lv"]])
+    if c["leader"] == uid:
+        v["apps"] = [{"uid": a, "name": n or "Игрок", "username": un or "", "room": r or 0, "level": l or 1, "cls": k or "", "ts": t}
+                     for a, n, un, r, l, k, t in db.execute("""SELECT a.uid, p.name, p.username, p.room, p.level, p.cls, a.ts FROM clan_apps a
+                                                            LEFT JOIN players p ON p.id=a.uid WHERE a.clan=? ORDER BY a.ts""", (c["id"],))]
+    day = q_day()
+    v["daily"] = 0 if not CLAN_PERK[v["lv"]]["skips"] or db.execute("SELECT 1 FROM kv WHERE k=?", (f"cld:{uid}:{day}",)).fetchone() else CLAN_PERK[v["lv"]]["skips"]
+    return v
+
+def _clan_top(limit=20):
+    rows = db.execute("""SELECT c.id, c.name, c.emblem, c.xp, COUNT(m.uid), COALESCE(SUM(p.room), 0) AS r FROM clans c
+                         LEFT JOIN clan_members m ON m.clan=c.id LEFT JOIN players p ON p.id=m.uid
+                         GROUP BY c.id, c.name, c.emblem, c.xp ORDER BY r DESC LIMIT ?""", (limit,)).fetchall()
+    return [{"id": a, "name": b, "emblem": e, "n": int(n or 0), "max": CLAN_MAX, "rating": int(r or 0), "lv": clan_level(x, n)}
+            for a, b, e, x, n, r in rows]
+
+def clan_state(user):
+    uid = user["id"]
+    with db_lock:
+        cid = _clan_of(uid)
+        c = _clan_row(cid) if cid else None
+        v = {"ok": True, "clan": _clan_full(c, uid) if c else None, "top": _clan_top(), "cost": CLAN_COST, "lv": CLAN_LV,
+             "max": CLAN_MAX, "emblems": CLAN_EMB, "perks": CLAN_PERK, "xps": CLAN_XP, "needs": CLAN_NEED,
+             "apps": [r[0] for r in db.execute("SELECT clan FROM clan_apps WHERE uid=?", (uid,))]}
+        if c:
+            top_ids = [x["id"] for x in v["top"]]
+            v["clan"]["place"] = top_ids.index(c["id"]) + 1 if c["id"] in top_ids else None
+        db.commit()
+    return 200, v
+
+def clan_search(user, q):
+    if not rate_ok(user["id"], "clan_search"):
+        return SLOW(user["id"], "clan_search")
+    q = (q or "").strip().lower()[:20]
+    with db_lock:
+        if not q:
+            out = _clan_top(30)
+        else:
+            out = [_clan_brief(_clan_row(r[0])) for r in
+                   db.execute("SELECT id FROM clans WHERE lname LIKE ? ORDER BY created DESC LIMIT 30", (f"%{q}%",)).fetchall()]
+        db.commit()
+    return 200, {"ok": True, "clans": out}
+
+def clan_get(user, cid):
+    with db_lock:
+        c = _clan_row(str(cid)[:16])
+        if not c:
+            return 404, {"ok": False, "reason": "none"}
+        v = _clan_brief(c)
+        v["mine"] = _clan_of(user["id"]) == c["id"]
+        v["members"] = _clan_members(c, user["id"])          # v289: any clan can be opened, with its own top of players
+        v["applied"] = bool(db.execute("SELECT 1 FROM clan_apps WHERE pk=?", (f"{c['id']}:{user['id']}",)).fetchone())
+        v["perk"] = CLAN_PERK[v["lv"]]
+        db.commit()
+    return 200, dict(v, ok=True)
+
+def _clan_tell_owners(c, founder):
+    who = display_name(founder) + (f" (@{founder['username']})" if founder.get("username") else "") + f", id {founder['id']}"
+    text = f"🏰 Новый клан: {c['emblem']} «{c['name']}»\nСоздал: {who}"
+    kb = {"inline_keyboard": [[{"text": "🗑 Удалить клан", "callback_data": f"wp:cl:{c['id']}"}],
+                              [{"text": "📋 Все кланы в игре", "url": app_link("cladm")}]]}
+    for a in ADMIN_IDS:
+        tg_try("sendMessage", chat_id=a, text=text, reply_markup=kb)
+
+def clan_create(user, body):
+    if not rate_ok(user["id"], "clan_new"):
+        return SLOW(user["id"], "clan_new")
+    uid = user["id"]
+    name = _re.sub(r"\s+", " ", str(body.get("name", ""))).strip()
+    emb = str(body.get("emblem", ""))
+    if not _CLAN_NAME.match(name):
+        return 200, {"ok": False, "reason": "name"}
+    if emb not in CLAN_EMB:
+        return 200, {"ok": False, "reason": "emblem"}
+    with db_lock:
+        if is_flagged(uid):
+            return 200, {"ok": False, "reason": "review"}
+        if _clan_of(uid):
+            return 200, {"ok": False, "reason": "inclan"}
+        sv = _save_of(uid) or {}
+        if as_int(sv.get("level"), 0, 10**6) < CLAN_LV:
+            return 200, {"ok": False, "reason": "level"}
+        if as_int(sv.get("gold"), 0, 10**15) < CLAN_COST:
+            return 200, {"ok": False, "reason": "gold"}
+        if db.execute("SELECT 1 FROM clans WHERE lname=?", (name.lower(),)).fetchone():
+            return 200, {"ok": False, "reason": "taken"}
+        cid = base64.urlsafe_b64encode(os.urandom(5)).decode().replace("-", "x").replace("_", "y").rstrip("=")
+        now = time.time()
+        db.execute("INSERT INTO clans(id, name, lname, emblem, leader, founder, created) VALUES(?,?,?,?,?,?,?)",
+                   (cid, name, name.lower(), emb, uid, uid, now))
+        db.execute("INSERT INTO clan_members(uid, clan, joined) VALUES(?,?,?)", (uid, cid, now))
+        db.commit()
+        c = _clan_row(cid)
+        v = _clan_full(c, uid)
+        db.commit()
+    log.info("clan %s «%s» founded by %s", cid, name, uid)
+    threading.Thread(target=_clan_tell_owners, args=(c, user), daemon=True).start()
+    return 200, {"ok": True, "clan": v, "cost": CLAN_COST}
+
+def clan_join(user, body):
+    if not rate_ok(user["id"], "clan_join"):
+        return SLOW(user["id"], "clan_join")
+    uid, cid = user["id"], str(body.get("id", ""))[:16]
+    with db_lock:
+        c = _clan_row(cid)
+        if not c:
+            return 200, {"ok": False, "reason": "none"}
+        cur = _clan_of(uid)
+        if cur == cid:
+            v = _clan_full(c, uid); db.commit()
+            return 200, {"ok": True, "clan": v}
+        if cur:
+            return 200, {"ok": False, "reason": "inclan"}
+        if is_flagged(uid):
+            return 200, {"ok": False, "reason": "review"}
+        if _clan_sum(cid)[0] >= CLAN_MAX:
+            return 200, {"ok": False, "reason": "full"}
+        if db.execute("SELECT 1 FROM kv WHERE k=?", (f"clkick:{cid}:{uid}",)).fetchone():
+            return 200, {"ok": False, "reason": "kicked"}
+        # v289: joining is an application; the leader takes it or turns it down
+        pk = f"{cid}:{uid}"
+        if db.execute("SELECT 1 FROM clan_apps WHERE pk=?", (pk,)).fetchone():
+            return 200, {"ok": True, "applied": True}
+        if db.execute("SELECT COUNT(*) FROM clan_apps WHERE uid=?", (uid,)).fetchone()[0] >= CLAN_APPS_MAX:
+            return 200, {"ok": False, "reason": "apps"}
+        db.execute("INSERT INTO clan_apps(pk, clan, uid, ts) VALUES(?,?,?,?)", (pk, cid, uid, time.time()))
+        db.commit()
+    _tell(c["leader"], f"{c['emblem']} <b>Заявка в клан</b>\n\n{_E(display_name(user))} просится в «{_E(c['name'])}».\n\nОткрой клан, чтобы принять или отказать.", ("Открыть клан", "clan"))
+    return 200, {"ok": True, "applied": True}
+
+def clan_unapply(user, body):
+    with db_lock:
+        db.execute("DELETE FROM clan_apps WHERE pk=?", (f"{str(body.get('id', ''))[:16]}:{user['id']}",))
+        db.commit()
+    return 200, {"ok": True}
+
+def clan_decide(user, body):
+    """The leader takes (ok=1) or turns down an application."""
+    uid, who, ok = user["id"], as_int(body.get("uid"), 0, 10**15), bool(body.get("ok"))
+    tell = None
+    with db_lock:
+        cid = _clan_of(uid)
+        c = _clan_row(cid) if cid else None
+        if not c or c["leader"] != uid:
+            return 200, {"ok": False, "reason": "notleader"}
+        pk = f"{cid}:{who}"
+        if not db.execute("SELECT 1 FROM clan_apps WHERE pk=?", (pk,)).fetchone():
+            return 200, {"ok": False, "reason": "none"}
+        db.execute("DELETE FROM clan_apps WHERE pk=?", (pk,))
+        why = None
+        if ok:
+            if _clan_of(who):
+                why = "inclan"
+            elif _clan_sum(cid)[0] >= CLAN_MAX:
+                why = "full"
+            else:
+                db.execute("INSERT OR REPLACE INTO clan_members(uid, clan, joined) VALUES(?,?,?)", (who, cid, time.time()))
+                db.execute("DELETE FROM clan_apps WHERE uid=?", (who,))      # his other applications are gone
+                tell = f"{c['emblem']} <b>Тебя приняли в клан!</b>\n\nДобро пожаловать в «{_E(c['name'])}»."
+        else:
+            tell = f"🏳 <b>Заявка отклонена</b>\n\nКлан «{_E(c['name'])}» не принял тебя. Попробуй другой клан."
+        db.commit()
+        v = _clan_full(c, uid)
+        db.commit()
+    if tell:
+        _tell(who, tell, ("Открыть клан", "clan"))
+    return 200, {"ok": why is None, "reason": why, "clan": v}
+
+def clan_daily(user, body):
+    """The clan's daily rest skips (from level 2), once a Moscow day per player."""
+    uid = user["id"]
+    with db_lock:
+        pk = clan_perk_of(uid)
+        n = pk.get("skips", 0)
+        if not n:
+            return 200, {"ok": False, "reason": "none"}
+        k = f"cld:{uid}:{q_day()}"
+        if db.execute("SELECT 1 FROM kv WHERE k=?", (k,)).fetchone():
+            return 200, {"ok": False, "reason": "taken"}
+        db.execute("INSERT INTO kv(k, v) VALUES(?,?)", (k, "1"))
+        db.execute("UPDATE players SET skips=skips+? WHERE id=?", (n, uid))
+        db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, 0, "clan-skips", n, time.time()))
+        db.commit()
+        st = _stars_state(uid)
+        db.commit()
+    return 200, {"ok": True, "skips": n, "stars": st}
+
+def _clan_drop(cid):
+    """Caller holds db_lock."""
+    db.execute("DELETE FROM clan_apps WHERE clan=?", (cid,))
+    db.execute("DELETE FROM clan_members WHERE clan=?", (cid,))
+    db.execute("DELETE FROM clans WHERE id=?", (cid,))
+    db.execute("DELETE FROM kv WHERE k LIKE ?", (f"clkick:{cid}:%",))
+
+def clan_leave(user, body):
+    uid = user["id"]
+    with db_lock:
+        cid = _clan_of(uid)
+        if not cid:
+            return 200, {"ok": True}
+        c = _clan_row(cid)
+        db.execute("DELETE FROM clan_members WHERE uid=?", (uid,))
+        gone = False
+        if c and c["leader"] == uid:
+            nxt = db.execute("SELECT uid FROM clan_members WHERE clan=? ORDER BY joined LIMIT 1", (cid,)).fetchone()
+            if nxt:
+                db.execute("UPDATE clans SET leader=? WHERE id=?", (nxt[0], cid))
+            else:
+                _clan_drop(cid)
+                gone = True
+        db.commit()
+    if c and c["leader"] == uid and not gone and nxt:
+        _tell(nxt[0], f"{c['emblem']} <b>Ты — глава клана!</b>\n\nПрежний глава ушёл, теперь «{_E(c['name'])}» ведёшь ты.", ("Открыть клан", "clan"))
+    return 200, {"ok": True}
+
+def clan_kick(user, body):
+    if not rate_ok(user["id"], "clan_kick"):
+        return SLOW(user["id"], "clan_kick")
+    uid, who = user["id"], as_int(body.get("uid"), -10**15, 10**15)   # v343: test bots have negative ids
+    with db_lock:
+        cid = _clan_of(uid)
+        c = _clan_row(cid) if cid else None
+        if not c or c["leader"] != uid or who == uid or _clan_of(who) != cid:
+            return 200, {"ok": False}
+        db.execute("DELETE FROM clan_members WHERE uid=?", (who,))
+        db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (f"clkick:{cid}:{who}", str(time.time())))  # can't come back by himself
+        db.commit()
+        v = _clan_full(c, uid)
+        db.commit()
+    _tell(who, f"{c['emblem']} <b>Ты исключён из клана</b>\n\nГлава «{_E(c['name'])}» исключил тебя.", ("Открыть игру", ""))
+    return 200, {"ok": True, "clan": v}
+
+def clan_admin_list(user):
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    with db_lock:
+        out = []
+        for cid, name, emb, leader, founder, created, xp in db.execute(
+                "SELECT id, name, emblem, leader, founder, created, xp FROM clans ORDER BY created DESC LIMIT 500").fetchall():
+            f = db.execute("SELECT name, username FROM players WHERE id=?", (founder,)).fetchone() or ("?", "")
+            n, rating = _clan_sum(cid)
+            out.append({"id": cid, "name": name, "emblem": emb, "founder": founder, "fname": f[0], "fuser": f[1] or "", "n": n,
+                        "rating": rating, "created": created, "lv": clan_level(xp, n)})
+        db.commit()
+    return 200, {"ok": True, "clans": out}
+
+def clan_admin_del(user, body):
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    return 200, {"ok": _clan_delete(str(body.get("id", ""))[:16])}
+
+def _clan_delete(cid):
+    with db_lock:
+        c = _clan_row(cid)
+        if not c:
+            return False
+        mem = [r[0] for r in db.execute("SELECT uid FROM clan_members WHERE clan=?", (cid,))]
+        _clan_drop(cid)
+        db.commit()
+    log.warning("clan %s «%s» deleted by the owners", cid, c["name"])
+    for m in mem:
+        _tell(m, f"🏳 <b>Клан удалён</b>\n\nКлан «{_E(c['name'])}» удалён администрацией.", ("Открыть игру", ""))
+    return True
+
+# ---------------------------------------------------------------- CLAN WARS (v338)
+# The leader of a clan challenges another clan; its leader accepts or declines within a day. On acceptance every member of both
+# clans fights in one big hall, each clan from its own side (mb_engine.js «cw»: the arena's honest engine with teams), until one
+# side has nobody left. A fighter: his class and path, the arena's default skills for them, and his strength (the game's own
+# power of his hero) against the average of both clans. Prizes: the winners about 4/5 of a world boss's reward for their own level
+# (sometimes an epic item), the losers a third without the item; each player is paid for his first war of a Moscow day only.
+# The winning clan gets clan experience (once a day per clan).
+CW_MIN, CW_TTL, CW_PER_DAY, CW_OUT = 3, 86400, 3, 3
+db.execute("""CREATE TABLE IF NOT EXISTS clan_wars(id TEXT PRIMARY KEY, a TEXT, b TEXT, by_uid BIGINT, status TEXT, created REAL DEFAULT 0,
+  done_at REAL DEFAULT 0, seed INTEGER DEFAULT 0, win INTEGER DEFAULT -1, result TEXT)""")
+db.execute("CREATE INDEX IF NOT EXISTS clan_wars_a ON clan_wars(a)")
+db.execute("CREATE INDEX IF NOT EXISTS clan_wars_b ON clan_wars(b)")
+db.execute("CREATE TABLE IF NOT EXISTS cw_claims(pk TEXT PRIMARY KEY, uid BIGINT, war TEXT, reward TEXT, claimed INTEGER DEFAULT 0, ts REAL DEFAULT 0)")
+db.execute("CREATE INDEX IF NOT EXISTS cw_claims_u ON cw_claims(uid)")
+db.commit()
+
+def _cw_expire():
+    """Caller holds db_lock."""
+    db.execute("UPDATE clan_wars SET status='expired' WHERE status='pending' AND created<?", (time.time() - CW_TTL,))
+
+def _cw_brief(r, cid=None, uid=0):
+    wid, a, b, by, st, cr, da, seed, win = r[:9]
+    ca, cb = _clan_row(a) or {"name": "?", "emblem": "🏰"}, _clan_row(b) or {"name": "?", "emblem": "🏰"}
+    def side(cid, c):
+        n = _clan_sum(cid)[0] if c.get("id") else 0
+        return {"id": cid, "name": c["name"], "emblem": c["emblem"], "n": n, "lv": clan_level(c.get("xp"), n) if c.get("id") else 0}   # v343: size and level
+    v = {"id": wid, "a": side(a, ca), "b": side(b, cb),
+         "status": st, "created": cr, "done": da, "win": win, "left": max(0, int(cr + CW_TTL - time.time())) if st == "pending" else 0}
+    if cid:
+        v["side"] = 0 if cid == a else 1 if cid == b else -1
+    if st == "done" and r[9]:
+        try:
+            res = json.loads(r[9])
+            v["n"] = [sum(1 for f in res["fighters"] if f[6] == 0), sum(1 for f in res["fighters"] if f[6] == 1)]
+            v["alive"] = res.get("left", [0, 0])
+        except (ValueError, KeyError, TypeError):
+            pass
+        if uid:
+            c = db.execute("SELECT reward, claimed FROM cw_claims WHERE pk=?", (f"{uid}:{wid}",)).fetchone()
+            if c:
+                v["claim"] = 0 if c[1] else 1
+    return v
+
+def cw_list(user):
+    uid = user["id"]
+    with db_lock:
+        _cw_expire()
+        cid = _clan_of(uid)
+        if not cid:
+            db.commit()
+            return 200, {"ok": True, "wars": []}
+        rows = db.execute("""SELECT id, a, b, by_uid, status, created, done_at, seed, win, result FROM clan_wars WHERE (a=? OR b=?)
+                             ORDER BY created DESC LIMIT 15""", (cid, cid)).fetchall()
+        out = [_cw_brief(r, cid, uid) for r in rows if r[4] in ("pending", "done") or time.time() - r[5] < 86400]
+        db.commit()
+    return 200, {"ok": True, "wars": out, "min": CW_MIN, "per_day": CW_PER_DAY}
+
+def _cw_today(cid):
+    d0 = q_day_start(q_day())
+    return db.execute("SELECT COUNT(*) FROM clan_wars WHERE (a=? OR b=?) AND status='done' AND done_at>=?", (cid, cid, d0)).fetchone()[0]
+
+def cw_challenge(user, body):
+    uid = user["id"]
+    if not rate_ok(uid, "cw"):
+        return SLOW(uid, "cw")
+    to = str(body.get("clan", ""))[:16]
+    with db_lock:
+        _cw_expire()
+        cid = _clan_of(uid)
+        c = _clan_row(cid) if cid else None
+        if not c or c["leader"] != uid:
+            return 200, {"ok": False, "reason": "leader"}
+        t = _clan_row(to)
+        if not t or t["id"] == cid:
+            return 200, {"ok": False, "reason": "none"}
+        if _clan_sum(cid)[0] < CW_MIN or _clan_sum(to)[0] < CW_MIN:
+            return 200, {"ok": False, "reason": "few", "min": CW_MIN}
+        if db.execute("SELECT 1 FROM clan_wars WHERE status='pending' AND ((a=? AND b=?) OR (a=? AND b=?))", (cid, to, to, cid)).fetchone():
+            return 200, {"ok": False, "reason": "already"}
+        if db.execute("SELECT COUNT(*) FROM clan_wars WHERE a=? AND status='pending'", (cid,)).fetchone()[0] >= CW_OUT:
+            return 200, {"ok": False, "reason": "many"}
+        if _cw_today(cid) >= CW_PER_DAY and uid not in ADMIN_IDS:
+            return 200, {"ok": False, "reason": "day"}
+        wid = secrets.token_hex(6)
+        db.execute("INSERT INTO clan_wars(id, a, b, by_uid, status, created, seed) VALUES(?,?,?,?,?,?,?)",
+                   (wid, cid, to, uid, "pending", time.time(), secrets.randbelow(2**31)))
+        db.commit()
+    _tell(t["leader"], f"⚔️ <b>Вызов на битву кланов!</b>\n\n{c['emblem']} <b>«{_E(c['name'])}»</b> против {t['emblem']} <b>«{_E(t['name'])}»</b>\n\n"
+                       f"В бой выйдут все участники обоих кланов. Ответить можно в течение суток.", ("Ответить на вызов", "cw"))
+    return 200, {"ok": True, "id": wid}
+
+def _cw_fighter(uid, team):
+    """Caller holds db_lock. One member as the war's engine wants him, or None without a hero."""
+    sv = _save_of(uid)
+    if not sv:
+        return None
+    cls = str(sv.get("cls", "knight"))
+    if cls not in MB_CLASSES:
+        cls = "knight"
+    lv = as_int(sv.get("level"), 1, 100000)
+    base, paths = MB_TREE.get(cls, MB_TREE["knight"])
+    path = str(sv.get("path") or "")
+    if path not in paths:
+        path = next(iter(paths))
+    late = lv >= 100
+    p = db.execute("SELECT name FROM players WHERE id=?", (uid,)).fetchone()
+    return {"uid": uid, "name": (p[0] if p and p[0] else "Игрок")[:24], "cls": cls, "path": path, "skills": mb_fill(cls, path, {}, late),
+            "late": 1 if late else 0, "level": lv, "team": team, "kit": "leather" if lv < 60 else "steel" if lv < 150 else "guardian", "sv": sv}
+
+def cw_answer(user, body):
+    uid = user["id"]
+    if not rate_ok(uid, "cw"):
+        return SLOW(uid, "cw")
+    wid, ok = str(body.get("id", ""))[:16], bool(body.get("ok"))
+    with db_lock:
+        _cw_expire()
+        r = db.execute("SELECT a, b, status, seed FROM clan_wars WHERE id=?", (wid,)).fetchone()
+        if not r:
+            db.commit()
+            return 200, {"ok": False, "reason": "none"}
+        a, b, st, seed = r
+        cb, ca = _clan_row(b), _clan_row(a)
+        if not cb or cb["leader"] != uid:
+            db.commit()
+            return 200, {"ok": False, "reason": "leader"}
+        if st != "pending" or not ca:
+            db.commit()
+            return 200, {"ok": False, "reason": st if st != "pending" else "none"}
+        if not ok:
+            db.execute("UPDATE clan_wars SET status='declined', done_at=? WHERE id=?", (time.time(), wid))
+            db.commit()
+            _tell(ca["leader"], f"🏳 <b>Вызов отклонён</b>\n\nКлан {cb['emblem']} «{_E(cb['name'])}» не принял битву.", ("Открыть клан", "clan"))
+            return 200, {"ok": True, "status": "declined"}
+        test = ca["leader"] in ADMIN_IDS or cb["leader"] in ADMIN_IDS or ca["leader"] <= BOT_UID0 or cb["leader"] <= BOT_UID0
+        if not test and (_cw_today(a) >= CW_PER_DAY or _cw_today(b) >= CW_PER_DAY):
+            db.commit()
+            return 200, {"ok": False, "reason": "day"}
+        fs = []
+        for team, cid in ((0, a), (1, b)):
+            for (m,) in db.execute("SELECT uid FROM clan_members WHERE clan=?", (cid,)).fetchall():
+                f = _cw_fighter(m, team)
+                if f:
+                    fs.append(f)
+        if sum(1 for f in fs if f["team"] == 0) < CW_MIN or sum(1 for f in fs if f["team"] == 1) < CW_MIN:
+            db.commit()
+            return 200, {"ok": False, "reason": "few", "min": CW_MIN}
+        if db.execute("UPDATE clan_wars SET status='running' WHERE id=? AND status='pending'", (wid,)).rowcount != 1:
+            db.commit()
+            return 200, {"ok": False, "reason": "none"}
+        db.commit()
+    # outside the lock: the heroes' strength and the battle itself
+    st = engine({"mode": "stats", "saves": [f["sv"] for f in fs]})
+    pw = [max(1.0, float((x or {}).get("power") or 1)) for x in ((st or {}).get("stats") or [])]
+    if len(pw) != len(fs):
+        pw = [1.0] * len(fs)
+    avg = sum(pw) / len(pw)
+    for f, p in zip(fs, pw):
+        f["w"] = round(max(0.45, min(2.2, math.sqrt(p / avg))), 3)   # only if the engine can't weigh them itself
+        f["pw"] = p
+    q = {"mode": "cw", "seed": seed, "fighters": [{k: f[k] for k in ("cls", "path", "skills", "team", "w", "pw", "late", "level", "kit")} for f in fs]}
+    res = None
+    if NODE:
+        try:
+            p = subprocess.run([NODE, MB_ENGINE], input=json.dumps(q).encode(), capture_output=True, timeout=120)
+            res = json.loads(p.stdout.decode() or "{}")
+        except Exception as e:
+            log.warning("clan war engine: %s", e)
+    if not res or res.get("error") or res.get("win") not in (0, 1):
+        log.warning("clan war %s failed: %s", wid, (res or {}).get("error"))
+        with db_lock:
+            db.execute("UPDATE clan_wars SET status='pending' WHERE id=?", (wid,))
+            db.commit()
+        return 200, {"ok": False, "reason": "engine"}
+    for f, w in zip(fs, res.get("w") or []):
+        f["w"] = w   # the weight the battle really used (the replay draws the same blows)
+    win, now, day = res["win"], time.time(), q_day()
+    names = [ca, cb]
+    with db_lock:
+        paid = []
+        for i, f in enumerate(fs):
+            k = f"cwday:{f['uid']}:{day}"
+            if db.execute("SELECT 1 FROM kv WHERE k=?", (k,)).fetchone():
+                paid.append(None)
+                continue
+            rw = dict((res.get("rw") or [{}] * len(fs))[i] or {})
+            if f["team"] != win:
+                rw = {"gold": rw.get("gold", 0) // 3, "xp": rw.get("xp", 0) // 3, "dust": rw.get("dust", 0) // 3, "core": max(1, rw.get("core", 0) // 3), "item": None}
+            rw["win"] = 1 if f["team"] == win else 0
+            db.execute("INSERT INTO kv(k, v) VALUES(?,?)", (k, wid))
+            db.execute("INSERT INTO cw_claims(pk, uid, war, reward, claimed, ts) VALUES(?,?,?,?,0,?)", (f"{f['uid']}:{wid}", f["uid"], wid, json.dumps(rw), now))
+            paid.append(rw)
+        cxp = 0
+        wc = names[win]["id"]
+        if not db.execute("SELECT 1 FROM kv WHERE k=?", (f"cwxp:{wc}:{day}",)).fetchone():
+            nl = sum(1 for f in fs if f["team"] != win)
+            cxp = min(200, 50 + 10 * nl)
+            db.execute("INSERT INTO kv(k, v) VALUES(?,?)", (f"cwxp:{wc}:{day}", wid))
+            db.execute("UPDATE clans SET xp=xp+? WHERE id=?", (cxp, wc))
+        left = [sum(1 for i, f in enumerate(fs) if f["team"] == t and res["alive"][i]) for t in (0, 1)]
+        out = {"fighters": [[f["name"], f["cls"], f["path"], f["skills"], f["w"], f["kit"], f["team"], f["uid"], f["level"]] for f in fs],
+               "log": res["log"], "end": res["end"], "kills": res["kills"], "alive": res["alive"], "left": left, "cxp": cxp, "seed": seed}
+        db.execute("UPDATE clan_wars SET status='done', done_at=?, win=?, result=? WHERE id=?", (now, win, json.dumps(out), wid))
+        db.commit()
+    na, nb = sum(1 for x in fs if x["team"] == 0), sum(1 for x in fs if x["team"] == 1)
+    for i, f in enumerate(fs):   # v344: no outcome here — it is for the replay
+        txt = (f"⚔️ <b>Битва кланов состоялась!</b>\n\n"
+               f"{ca['emblem']} <b>«{_E(ca['name'])}»</b> · {na} бойцов\nпротив\n{cb['emblem']} <b>«{_E(cb['name'])}»</b> · {nb} бойцов\n\n"
+               "Посмотри бой — кто победил, узнаешь в конце.\n\n"
+               + ("🎁 Награда ждёт в «Мир → Клан → Битвы кланов»." if paid[i] else "Награду за битвы кланов ты сегодня уже получил."))
+        _tell(f["uid"], txt, ("▶ Смотреть битву", "cw"))
+    with db_lock:
+        r = db.execute("SELECT id, a, b, by_uid, status, created, done_at, seed, win, result FROM clan_wars WHERE id=?", (wid,)).fetchone()
+        v = _cw_brief(r, b, uid)
+        db.commit()
+    return 200, {"ok": True, "status": "done", "war": v}
+
+def cw_get(user, wid):
+    uid = user["id"]
+    with db_lock:
+        r = db.execute("SELECT id, a, b, by_uid, status, created, done_at, seed, win, result FROM clan_wars WHERE id=?", (str(wid)[:16],)).fetchone()
+        if not r or r[4] != "done":
+            db.commit()
+            return 404, {"ok": False, "reason": "none"}
+        v = _cw_brief(r, _clan_of(uid), uid)
+        try:
+            v["res"] = json.loads(r[9])
+        except ValueError:
+            v["res"] = None
+        db.commit()
+    if v["res"]:
+        v["me"] = next((i for i, f in enumerate(v["res"]["fighters"]) if f[7] == uid), -1)
+    return 200, dict(v, ok=True)
+
+def cw_claim(user, body):
+    uid, wid = user["id"], str(body.get("id", ""))[:16]
+    with db_lock:
+        r = db.execute("SELECT reward FROM cw_claims WHERE pk=?", (f"{uid}:{wid}",)).fetchone()
+        if not r:
+            return 200, {"ok": False, "reason": "none"}
+        if db.execute("UPDATE cw_claims SET claimed=1 WHERE pk=? AND claimed=0", (f"{uid}:{wid}",)).rowcount != 1:
+            db.commit()
+            return 200, {"ok": False, "reason": "claimed"}
+        try:
+            rw = json.loads(r[0] or "{}")
+        except ValueError:
+            rw = {}
+        _ecr_add(uid, g=as_int(rw.get("gold"), 0, 10**12), c=as_int(rw.get("core"), 0, 10**6), i=1 if rw.get("item") else 0)
+        db.commit()
+    return 200, {"ok": True, "id": wid, "reward": rw}
+
+
+# ---------------------------------------------------------------- v342: admin test bots for clan wars
+# Bots are players with ids below BOT_UID0 (Telegram ids are positive): hidden from the tops (flagged), never messaged (can_pm 0),
+# with a generated save (epic gear of their floor). Only the owners can make or remove them; the full wipe removes them with the saves.
+BOT_UID0 = -900000000
+BOT_CLASSES = ("knight", "mage", "necro", "gladiator", "samurai", "shaman", "executioner", "fairy", "pistoleer", "candle")
+
+def _bot_make(n, lv):
+    """Caller does NOT hold db_lock (the engine runs outside it). Returns the new bot ids."""
+    with db_lock:
+        lo = db.execute("SELECT MIN(id) FROM players WHERE id<=?", (BOT_UID0,)).fetchone()[0]
+    start = (lo - 1) if lo else BOT_UID0
+    specs = []
+    for i in range(n):
+        uid = start - i
+        blv = max(1, int(lv * (0.75 + 0.5 * secrets.randbelow(1000) / 1000)))
+        specs.append([uid, blv, BOT_CLASSES[secrets.randbelow(len(BOT_CLASSES))], secrets.randbelow(2)])
+    r = engine({"mode": "mkbot", "specs": specs}) or {}
+    bots = r.get("bots") or []
+    now = time.time()
+    ru = {"knight": "Рыцарь", "mage": "Маг", "necro": "Некромант", "gladiator": "Гладиатор", "samurai": "Самурай", "shaman": "Шаман",
+          "executioner": "Палач", "fairy": "Фея", "pistoleer": "Пистольер", "candle": "Свечник"}
+    out = []
+    with db_lock:
+        for b, (uid, blv, cls, _pi) in zip(bots, specs):
+            sv = b["save"]
+            db.execute("""INSERT OR REPLACE INTO players(id, name, username, cls, room, level, first_seen, updated, flagged, can_pm)
+                          VALUES(?,?,?,?,?,?,?,?,1,0)""", (uid, f"🤖 {ru.get(cls, cls)} {abs(uid) % 1000}", None, cls, sv["maxCleared"], blv, now, now))
+            db.execute("INSERT OR REPLACE INTO saves(uid, data, score, ts) VALUES(?,?,?,?)", (uid, json.dumps(sv), float(sv["maxCleared"]), now * 1000))
+            out.append(uid)
+        db.commit()
+    return out
+
+def admin_cwtest(user, body):
+    uid = user["id"]
+    if uid not in ADMIN_IDS:
+        return 403, {"ok": False}
+    op = str(body.get("op", "state"))
+    n = as_int(body.get("n"), 1, 40)
+    with db_lock:
+        sv = _save_of(uid)
+    lv = as_int(body.get("lv"), 1, 3000) if body.get("lv") else max(1, int((sv or {}).get("level") or 50))
+    if op == "bots_clan":
+        ids = _bot_make(max(3, n), lv)
+        if not ids:
+            return 200, {"ok": False, "reason": "engine"}
+        with db_lock:
+            cid = secrets.token_hex(4)
+            nm = f"Боты №{db.execute('SELECT COUNT(*) FROM clans WHERE leader<=?', (BOT_UID0,)).fetchone()[0] + 1}"
+            db.execute("INSERT INTO clans(id, name, lname, emblem, leader, founder, created, xp) VALUES(?,?,?,?,?,?,?,0)",
+                       (cid, nm, nm.lower(), "🤖", ids[0], ids[0], time.time()))
+            for b in ids:
+                db.execute("INSERT OR REPLACE INTO clan_members(uid, clan, joined) VALUES(?,?,?)", (b, cid, time.time()))
+            db.commit()
+        return 200, {"ok": True, "msg": f"Клан «{nm}»: {len(ids)} ботов, уровень около {lv}"}
+    if op == "bots_mine":
+        with db_lock:
+            cid = _clan_of(uid)
+            if not cid:
+                cid = secrets.token_hex(4)
+                db.execute("INSERT INTO clans(id, name, lname, emblem, leader, founder, created, xp) VALUES(?,?,?,?,?,?,?,0)",
+                           (cid, "Тест-клан", "тест-клан", "🧪", uid, uid, time.time()))
+                db.execute("INSERT OR REPLACE INTO clan_members(uid, clan, joined) VALUES(?,?,?)", (uid, cid, time.time()))
+                db.commit()
+        ids = _bot_make(n, lv)
+        with db_lock:
+            for b in ids:
+                db.execute("INSERT OR REPLACE INTO clan_members(uid, clan, joined) VALUES(?,?,?)", (b, cid, time.time()))
+            db.commit()
+        return 200, {"ok": True, "msg": f"В твой клан добавлено ботов: {len(ids)}"}
+    if op in ("call", "fight"):
+        to = str(body.get("clan", ""))[:16]
+        with db_lock:
+            mine = _clan_of(uid)
+            t = _clan_row(to)
+            if not mine or not t or t["leader"] > BOT_UID0 or mine == to:
+                return 200, {"ok": False, "reason": "Нужен свой клан и клан ботов"}
+            m = _clan_row(mine)
+            if m["leader"] != uid:
+                return 200, {"ok": False, "reason": "Ты не глава своего клана"}
+            wid = secrets.token_hex(6)
+            a, b, by = (to, mine, t["leader"]) if op == "call" else (mine, to, uid)
+            db.execute("INSERT INTO clan_wars(id, a, b, by_uid, status, created, seed) VALUES(?,?,?,?,?,?,?)",
+                       (wid, a, b, by, "pending", time.time(), secrets.randbelow(2**31)))
+            db.commit()
+        if op == "call":
+            _tell(uid, f"⚔️ <b>Вызов на битву кланов!</b> (тест)\n\n🤖 <b>«{_E(t['name'])}»</b> вызывает твой клан.", ("Ответить на вызов", "cw"))
+            return 200, {"ok": True, "msg": "Вызов от ботов создан — прими его в «Мир → Клан»", "id": wid}
+        return cw_answer({"id": t["leader"]}, {"id": wid, "ok": 1})
+    if op == "clear":
+        with db_lock:
+            bc = [r[0] for r in db.execute("SELECT id FROM clans WHERE leader<=?", (BOT_UID0,)).fetchall()]
+            for c in bc:
+                db.execute("DELETE FROM clan_wars WHERE a=? OR b=?", (c, c))
+                db.execute("DELETE FROM clan_members WHERE clan=?", (c,))
+                db.execute("DELETE FROM clans WHERE id=?", (c,))
+            nb = db.execute("SELECT COUNT(*) FROM players WHERE id<=?", (BOT_UID0,)).fetchone()[0]
+            for t in ("clan_members", "cw_claims"):
+                db.execute(f"DELETE FROM {t} WHERE uid<=?", (BOT_UID0,))
+            db.execute("DELETE FROM saves WHERE uid<=?", (BOT_UID0,))
+            db.execute("DELETE FROM players WHERE id<=?", (BOT_UID0,))
+            db.commit()
+        return 200, {"ok": True, "msg": f"Удалено ботов: {nb}, кланов ботов: {len(bc)}"}
+    with db_lock:
+        cid = _clan_of(uid)
+        c = _clan_row(cid) if cid else None
+        mine = None
+        if c:
+            nm, nb = db.execute("SELECT COUNT(*), SUM(CASE WHEN uid<=? THEN 1 ELSE 0 END) FROM clan_members WHERE clan=?", (BOT_UID0, cid)).fetchone()
+            mine = {"id": cid, "name": c["name"], "emblem": c["emblem"], "n": nm, "bots": nb or 0, "leader": c["leader"] == uid}
+        bots = [{"id": r[0], "name": r[1], "n": r[2]} for r in db.execute(
+            """SELECT c.id, c.name, (SELECT COUNT(*) FROM clan_members m WHERE m.clan=c.id) FROM clans c WHERE c.leader<=? ORDER BY c.created DESC LIMIT 10""",
+            (BOT_UID0,)).fetchall()]
+        total = db.execute("SELECT COUNT(*) FROM players WHERE id<=?", (BOT_UID0,)).fetchone()[0]
+    return 200, {"ok": True, "mine": mine, "bot_clans": bots, "bots": total, "lv": lv}
+
+def clan_callback(cq):
+    """wp:cl:<id> — «Удалить клан» under the owners' message about a new clan."""
+    me = (cq.get("from") or {}).get("id")
+    m = cq.get("message") or {}
+    if me not in ADMIN_IDS:
+        tg_try("answerCallbackQuery", callback_query_id=cq["id"])
+        return
+    cid = (cq.get("data") or "").split(":", 2)[2]
+    ok = _clan_delete(cid)
+    tg_try("answerCallbackQuery", callback_query_id=cq["id"], text="Клан удалён" if ok else "Клана уже нет")
+    if m:
+        tg_try("editMessageText", chat_id=m["chat"]["id"], message_id=m["message_id"],
+               text=(m.get("text") or "") + ("\n\n🗑 Удалён." if ok else "\n\n(клана уже нет)"))
+
+def clans_command(msg):
+    """«/статистика кланы» in the bot's private chat (owners only): every clan with its founder, newest first."""
+    me = (msg.get("from") or {}).get("id")
+    chat = msg.get("chat", {}).get("id")
+    if me not in ADMIN_IDS:
+        return
+    _, v = clan_admin_list({"id": me})
+    rows = v.get("clans") or []
+    if not rows:
+        tg_try("sendMessage", chat_id=chat, text="Кланов пока нет.")
+        return
+    for k in range(0, len(rows), 20):
+        part = rows[k:k + 20]
+        text = (f"🏰 Кланы: {len(rows)}\n\n" if k == 0 else "") + "\n".join(
+            f"{x['emblem']} «{x['name']}» — {x['n']} чел., рейтинг {x['rating']}\n   создал {x['fname']}" + (f" @{x['fuser']}" if x["fuser"] else "") + f" (id {x['founder']})"
+            for x in part)
+        kb = {"inline_keyboard": [[{"text": f"🗑 {x['emblem']} {x['name']}"[:40], "callback_data": f"wp:cl:{x['id']}"}] for x in part]}
+        tg_try("sendMessage", chat_id=chat, text=text, reply_markup=kb)
+        time.sleep(0.1)
 
 
 # ---------------------------------------------------------------- NFT: a very rare drop from a beaten tower boss
@@ -4196,7 +5605,7 @@ if "link" not in [c[1] for c in db.execute("PRAGMA table_info(nft_drops)")]:
 db.commit()
 NFT_RATE_DEFAULT = 0.01          # percent per beaten boss: one boss in 10 000
 NFT_POOL_DEFAULT = ["NFT еБашни"]
-NFT_FLOOR = 250                  # only bosses from this floor up can drop one (250, 300, 350…)
+NFT_FLOOR = 150                  # only bosses from this floor up can drop one (150, 200, 250…) — v302, was 250
 NFT_GAP = 15                     # seconds between two counted bosses of one player (a boss fight is longer than that)
 NFT_DAY_CAP = 300                # bosses a day that can roll at all
 NFT_ST = {"new": "получено", "pending": "на выводе", "done": "выдано", "rejected": "отклонено"}
@@ -4230,6 +5639,27 @@ def _nft_split(entry):
     link = link.strip()
     return name.strip()[:60], (link if link.startswith("https://") else "")
 
+# v304: the prize stock. The owner puts prizes in (/nft добавить), every win takes one at random out of it; an empty stock
+# drops nothing until the owner adds more. The chance per boss stays as it is (/nft шанс), each roll is fully random.
+def nft_stock():
+    try:
+        p = json.loads(_kv_get("nft:stock", "null") or "null") or []
+        return [str(x)[:300] for x in p if str(x).strip()]
+    except (ValueError, TypeError):
+        return []
+
+def _nft_stock_set(lst):
+    _kv_set("nft:stock", json.dumps(lst, ensure_ascii=False))
+
+def _nft_take():
+    """Caller holds db_lock. One prize out of the stock at random, or None when it is empty."""
+    st = nft_stock()
+    if not st:
+        return None
+    e = st.pop(random.randrange(len(st)))
+    _nft_stock_set(st)
+    return e
+
 def _nft_row(r):
     return {"id": r[0], "name": r[1], "room": r[2], "ts": int(r[3] * 1000), "status": r[4], "st": NFT_ST.get(r[4], r[4]), "link": r[5] or ""}
 
@@ -4257,7 +5687,7 @@ def _nft_give(uid, room, why, pick=None):
     return {"id": nid, "name": name, "room": room, "ts": int(now * 1000), "status": "new", "st": NFT_ST["new"], "link": link}
 
 def nft_boss(user, body):
-    """The game calls this after a tower boss from floor 250 is beaten for the first time on the climb (never from the farm)."""
+    """The game calls this after a tower boss from floor 150 is beaten for the first time on the climb (never from the farm)."""
     uid, room = user["id"], as_int(body.get("room"), 0, 10**7)
     if room < NFT_FLOOR or room % 50:
         return 200, {"ok": True, "nft": None}
@@ -4283,9 +5713,16 @@ def nft_boss(user, body):
         db.commit()
         if random.random() * 100 >= nft_rate():
             return 200, {"ok": True, "nft": None}
+        entry = _nft_take()
+        if entry is None:
+            # the roll hit, but no prizes are left this season
+            _kv_set("nft:missed", as_int(_kv_get("nft:missed", 0), 0, 10**9) + 1)
+            db.commit()
+            return 200, {"ok": True, "nft": None}
+        db.commit()
         if flagged:
-            # the anticheat has this player marked: the owner decides, the player sees nothing until then
-            name, link = _nft_split(random.choice(nft_pool()))
+            # the anticheat has this player marked: the owner decides, the player sees nothing until then (the prize is held)
+            name, link = _nft_split(entry)
             tok = hashlib.sha1(f"{uid}:{now}".encode()).hexdigest()[:12]
             _kv_set(f"nfg:{tok}", json.dumps({"uid": uid, "room": room, "name": name, "link": link}, ensure_ascii=False))
             db.commit()
@@ -4295,7 +5732,7 @@ def nft_boss(user, body):
                                                         "Пока он ничего не получил. Выдать?", kb), daemon=True).start()
             log.info("nft roll won by flagged %s: %r, waiting for the owner", uid, name)
             return 200, {"ok": True, "nft": None}
-        got = _nft_give(uid, room, f"Босс {room} этажа")
+        got = _nft_give(uid, room, f"Босс {room} этажа", _nft_split(entry))
     return 200, {"ok": True, "nft": got}
 
 def nft_mine(user):
@@ -4335,6 +5772,9 @@ def nft_callback(cq):
             db.execute("DELETE FROM kv WHERE k=?", (f"nfg:{parts[2]}",))
             d = json.loads(raw)
             got = _nft_give(d["uid"], d["room"], "Выдано вручную (игрок под античитом)", (d["name"], d.get("link") or "")) if parts[1] == "g" else None
+            if not got:
+                # not given: the prize goes back into the stock
+                _nft_stock_set(nft_stock() + [d["name"] + (f" | {d['link']}" if d.get("link") else "")])
             db.commit()
             pm = db.execute("SELECT can_pm FROM players WHERE id=?", (d["uid"],)).fetchone()
         m = cq.get("message") or {}
@@ -4343,7 +5783,7 @@ def nft_callback(cq):
                    text=(m.get("text") or "") + ("\n\n✅ Выдано" if got else "\n\n❌ Не выдано"))
         tg_try("answerCallbackQuery", callback_query_id=cq["id"], text="Выдано" if got else "Не выдаём")
         if got and pm and pm[0]:
-            tg_try("sendMessage", chat_id=d["uid"], text=f"🎁 С босса тебе выпало NFT «{got['name']}»! Открой игру → «Задания» → «Мои награды» и нажми «Вывести».")
+            tg_try("sendMessage", chat_id=d["uid"], parse_mode="HTML", text=f"🎁 <b>С босса выпало NFT!</b>\n\n«{_E(got['name'])}» — твой.\n\nОткрой игру → «Задания» → «Мои награды» и нажми «Вывести».")
         return
     act, nid = (parts[1], as_int(parts[2], 0, 10**12)) if len(parts) == 3 else ("", 0)
     with db_lock:
@@ -4361,13 +5801,14 @@ def nft_callback(cq):
                text=html_esc(m.get("text") or "") + ("\n\n✅ Выдано" if act == "d" else "\n\n❌ Отклонено"))
     tg_try("answerCallbackQuery", callback_query_id=cq["id"], text="Отмечено")
     if pm and pm[0]:
-        txt = (f"🎁 Твоё NFT «{r[1]}» отправлено! Проверь подарки в своём профиле Telegram." if act == "d"
-               else f"Заявка на вывод NFT «{r[1]}» отклонена. Напиши в поддержку, если это ошибка.")
-        tg_try("sendMessage", chat_id=r[0], text=txt)
+        txt = (f"🎁 <b>NFT отправлено!</b>\n\n«{_E(r[1])}» уже у тебя — проверь подарки в профиле Telegram." if act == "d"
+               else f"❌ <b>Вывод NFT отклонён</b>\n\nЗаявка на «{_E(r[1])}» отклонена. Напиши в поддержку, если это ошибка.")
+        tg_try("sendMessage", chat_id=r[0], text=txt, parse_mode="HTML")
 
 def nft_command(msg):
     """/nft (or /нфт), owners only, in the bot's private chat: what dropped and to whom, and the settings.
-       /nft шанс 0.01 — chance in percent per boss; /nft список A; B; C — what can drop; /nft тест — give yourself one."""
+       /nft шанс 0.01 — chance in percent per boss; /nft добавить A; B — prizes into the stock (each drops once);
+       /nft призы — the stock; /nft убрать N; /nft тест — give yourself one (the stock is not touched)."""
     me = (msg.get("from") or {}).get("id")
     if me not in ADMIN_IDS:
         return
@@ -4392,30 +5833,54 @@ def nft_command(msg):
                 return tg("sendMessage", chat_id=chat, text=f"Лимит: {nft_cap()} боссов в день на игрока, дальше шанс не проверяется")
             except (IndexError, ValueError):
                 return tg("sendMessage", chat_id=chat, text="Так: /nft лимит 300")
-        if low.startswith(("список", "pool")):
+        if low.startswith(("добавить", "add")):
             names = [x.strip() for x in rest.split(None, 1)[1:][0].replace("\n", ";").split(";")] if len(rest.split(None, 1)) > 1 else []
             names = [x for x in names if x]
             if not names:
-                return tg("sendMessage", chat_id=chat, text="Так: /nft список Plush Pepe; Durov's Cap | https://t.me/nft/DurovsCap-1\n"
-                                                           "Через «;» — варианты (выпадают поровну), после «|» — необязательная ссылка на подарок.")
-            _kv_set("nft:pool", json.dumps(names, ensure_ascii=False))
+                return tg("sendMessage", chat_id=chat, text="Так: /nft добавить Plush Pepe | https://t.me/nft/PlushPepe-1\n"
+                                                           "Несколько призов — через «;» или с новой строки. Каждый — один приз; два одинаковых = напиши дважды.")
+            st = nft_stock() + names
+            _nft_stock_set(st)
             db.commit()
-            return tg("sendMessage", chat_id=chat, disable_web_page_preview=True, text="Теперь может выпасть (поровну):\n• " + "\n• ".join(
-                (lambda n, l: n + (f" — {l}" if l else ""))(*_nft_split(x)) for x in names))
+            return tg("sendMessage", chat_id=chat, disable_web_page_preview=True, text=f"Добавил {len(names)}. Призов осталось разыграть: {len(st)}\n" + _stock_txt(st))
+        if low.startswith(("убрать", "remove")):
+            try:
+                i = int(rest.split(None, 1)[1]) - 1
+                st = nft_stock()
+                gone = st.pop(i) if 0 <= i < len(st) else None
+            except (IndexError, ValueError):
+                gone, st = None, nft_stock()
+            if gone is None:
+                return tg("sendMessage", chat_id=chat, text="Так: /nft убрать 2 — номер из /nft призы")
+            _nft_stock_set(st)
+            db.commit()
+            return tg("sendMessage", chat_id=chat, disable_web_page_preview=True, text=f"Убрал «{_nft_split(gone)[0]}». Осталось: {len(st)}\n" + _stock_txt(st))
+        if low.startswith(("список", "pool")) and len(rest.split(None, 1)) > 1:
+            # v305: «/nft список A; B; C» (the old habit) — the prizes become exactly these
+            st = [x.strip() for x in rest.split(None, 1)[1].replace("\n", ";").split(";") if x.strip()]
+            _nft_stock_set(st)
+            db.commit()
+            return tg("sendMessage", chat_id=chat, disable_web_page_preview=True, text=f"Призы на сезон теперь такие ({len(st)}), каждый выпадет один раз:\n" + _stock_txt(st)
+                      + "\n\nДобавить ещё, не трогая эти: /nft добавить Имя")
+        if low.startswith(("призы", "склад", "список", "pool", "stock")):
+            st = nft_stock()
+            return tg("sendMessage", chat_id=chat, disable_web_page_preview=True, text=f"Призов осталось разыграть: {len(st)}\n" + _stock_txt(st))
         if low.startswith(("тест", "test")):
             got = _nft_give(me, 0, "Тестовая выдача командой /nft тест")
             return tg("sendMessage", chat_id=chat, text=f"Выдал тебе тестовое NFT «{got['name']}» (#{got['id']}). Открой игру → Задания → «Мои награды».")
         rows = db.execute("""SELECT d.id, d.uid, d.name, d.room, d.ts, d.status, p.name, p.username FROM nft_drops d
                              LEFT JOIN players p ON p.id=d.uid ORDER BY d.id DESC""").fetchall()
         rolls = as_int(_kv_get("nft:rolls", 0), 0, 10**12)
-        rate, pool = nft_rate(), nft_pool()
+        rate, stock, missed = nft_rate(), nft_stock(), as_int(_kv_get("nft:missed", 0), 0, 10**9)
     when = lambda t: time.strftime("%d.%m %H:%M", time.gmtime(t + AC_TZ * 3600)) if t else "—"
     by_name, by_st = {}, {}
     for r in rows:
         by_name[r[2]] = by_name.get(r[2], 0) + 1
         by_st[r[5]] = by_st.get(r[5], 0) + 1
     head = (f"💎 <b>NFT с боссов</b>\n\nШанс: {rate:g}% за босса с {NFT_FLOOR} этажа (1 на {round(100 / rate) if rate else '∞'})\n"
-            f"Может выпасть: {html_esc(', '.join(_nft_split(x)[0] for x in pool))}" + (" ⚠️ это заглушка — задай свои: /nft список" if pool == NFT_POOL_DEFAULT else "") + f"\nБоссов с бросками: {rolls} · лимит {nft_cap()} в день на игрока\n\n"
+            f"Призов осталось разыграть: <b>{len(stock)}</b>" + (" ⚠️ пусто — ничего не выпадет, добавь: /nft добавить" if not stock else "") + "\n"
+            + html_esc(_stock_txt(stock)) + f"\nБоссов с бросками: {rolls} · лимит {nft_cap()} в день на игрока"
+            + (f"\nШанс срабатывал, когда призов не было: {missed}" if missed else "") + "\n\n"
             f"Выпало всего: <b>{sum(1 for r in rows if r[3])}</b>" + (f" (и тестовых: {sum(1 for r in rows if not r[3])})" if any(not r[3] for r in rows) else "") + "\n"
             + ("".join(f"• {html_esc(k)}: {v}\n" for k, v in sorted(by_name.items(), key=lambda x: -x[1])) if rows else "")
             + f"\nЖдут вывода: <b>{by_st.get('pending', 0)}</b> · выдано: {by_st.get('done', 0)} · не выведено: {by_st.get('new', 0)}"
@@ -4424,10 +5889,13 @@ def nft_command(msg):
     where = lambda room: f"с босса {room} этажа" if room else "тестовая выдача"
     lines = [f"#{r[0]} {html_esc(r[2])} — {mention(r[1], r[6], r[7])}, {where(r[3])}, {when(r[4])} · {NFT_ST.get(r[5], r[5])}" for r in rows[:40]]
     tail = ("\n\nПоследние:\n" + "\n".join(lines)) if lines else ""
-    tail += "\n\nНастройки:\n/nft шанс 0.01\n/nft лимит 300\n/nft список Имя1; Имя2 | ссылка на подарок\n/nft тест — выдать себе для проверки"
+    tail += "\n\nНастройки:\n/nft добавить Имя | ссылка — положить приз (можно несколько через «;»)\n/nft список Имя1; Имя2 — заменить все призы этими\n/nft призы — что осталось\n/nft убрать 2 — убрать приз по номеру\n/nft шанс 0.01\n/nft лимит 300\n/nft тест — выдать себе для проверки (призы не трогает)"
     text = head + tail
     for i in range(0, len(text), 3900):
         tg("sendMessage", chat_id=chat, text=text[i:i + 3900], parse_mode="HTML", disable_web_page_preview=True)
+
+def _stock_txt(st):
+    return "\n".join(f"{i + 1}. " + (lambda n, l: n + (f" — {l}" if l else ""))(*_nft_split(x)) for i, x in enumerate(st)) if st else "(пусто)"
 
 def nft_stats_line():
     """One line for /статистика. Caller holds db_lock."""
@@ -4488,32 +5956,64 @@ MB_TREE = {
     "necro":     (("raise_dead", "bone_spear", "life_drain", "dark_pact"), {"bonelord": ("p_bonearmy", "p_gravepower", "p_legion"), "plague": ("p_plaguecloud", "p_rot", "p_pestilence")}),
     "gladiator": (("energy_wave", "cross_wave", "blade_dance", "crowd"), {"arena": ("p_dualstrike", "p_crowdroar", "p_champion"), "energyblade": ("p_energystorm", "p_resonance", "p_overload")}),
     "samurai":   (("k_iai", "k_cres", "k_flurry", "k_breath"), {"thunder": ("p_k_god", "p_k_static", "p_k_flash"), "moon": ("p_k_wave", "p_k_bleed", "p_k_eclipse")}),
+    "shaman":    (("sh_thunder", "sh_rage", "sh_life", "sh_voice"), {"storm": ("p_sh_storm", "p_sh_fast", "p_sh_chain"), "keeper": ("p_sh_spirit", "p_sh_wood", "p_sh_roots")}),
+    "executioner": (("x_verdict", "x_exec", "x_block", "x_harvest"), {"inquisitor": ("p_x_brand", "p_x_fire", "p_x_judge"), "reaper": ("p_x_wide", "p_x_terror", "p_x_grave")}),
+    "fairy":     (("f_pollen", "f_bloom", "f_sleep", "f_flutter"), {"spring": ("p_f_vines", "p_f_thorns", "p_f_dew"), "night": ("p_f_dark", "p_f_venom", "p_f_swarm")}),
+    "pistoleer": (("pg_twin", "pg_fan", "pg_fuse", "pg_drum"), {"duel": ("pp_quick", "pp_eye", "pp_cold"), "demo": ("pp_bomb", "pp_powder", "pp_fire")}),
+    "candle":    (("c_spark", "c_melt", "c_shell", "c_wick"), {"torch": ("pc_ignite", "pc_pool", "pc_heat"), "wax": ("pw_double", "pw_sticky", "pw_thick")}),
 }
 MB_SKMAX = 5
-MB_SKMAX3 = {"p_faithwall", "p_wrath", "p_inferno", "p_tide", "p_legion", "p_pestilence", "p_champion", "p_overload", "p_k_flash", "p_k_eclipse"}   # the third path skills: up to 3
+MB_SKMAX3 = {"p_faithwall", "p_wrath", "p_inferno", "p_tide", "p_legion", "p_pestilence", "p_champion", "p_overload", "p_k_flash", "p_k_eclipse", "p_sh_chain", "p_sh_roots", "p_x_judge", "p_x_grave", "p_f_dew", "p_f_swarm", "pp_cold", "pp_fire", "pc_heat", "pw_thick"}   # the third path skills: up to 3
 mb_skmax = lambda k: 3 if k in MB_SKMAX3 else MB_SKMAX
-def mb_build_ok(cls, path, skills):
-    """The build's skills, cleaned: only this class's and this path's, each 0…5, 15 points at most. None when it can't be fixed."""
+# v290: a massacre «with late skills» (the organizer's choice): each fighter may also take one late active (g) and one
+# late passive (p) of his class (and path, where they belong to one), up to 5 each, and gets MB_SKPTS_LATE points.
+MB_SKPTS_LATE = 20   # v293: 20 with the late skills too
+MB_LATE = {"knight": {"g": {"L_k_judgement": "", "L_k_oath": ""}, "p": {"L_k_laststand": "", "L_k_wrath": ""}},
+           "mage": {"g": {"L_m_rain": "pyro", "L_m_nova": "pyro", "L_m_zero": "cryo", "L_m_tsunami": "cryo"},
+                    "p": {"L_m_phoenix": "pyro", "L_m_heart": "pyro", "L_m_perma": "cryo", "L_m_iceheart": "cryo"}},
+           "necro": {"g": {"L_n_army": "", "L_n_plague": ""}, "p": {"L_n_souls": "", "L_n_golem": ""}},
+           "gladiator": {"g": {"L_gl_fury": "", "L_gl_crush": ""}, "p": {"L_gl_thirst": "", "L_gl_streak": ""}},
+           "samurai": {"g": {"L_k_raijin": "thunder", "L_k_seven": "thunder", "L_k_bloodmoon": "moon", "L_k_moonrain": "moon"},
+                       "p": {"L_k_body": "thunder", "L_k_over": "thunder", "L_k_lunar": "moon", "L_k_last": "moon"}},
+           "shaman": {"g": {"L_sh_circle": ""}, "p": {"L_sh_earth": ""}},
+           "executioner": {"g": {"L_x_word": ""}, "p": {"L_x_weight": ""}},
+           "fairy": {"g": {"L_f_garden": ""}, "p": {"L_f_nectar": ""}},
+           "pistoleer": {"g": {"L_p_noon": "", "L_p_dead": ""}, "p": {"L_p_hot": "", "L_p_sixth": ""}},
+           "candle": {"g": {"L_c_hundred": ""}, "p": {"L_c_undying": ""}}}
+# v290: the fighter's kit — how he looks and a small push in the weighted draw (the game never shows the numbers)
+MB_KITS = ("leather", "steel", "guardian")    # v291: the organizer picks one for everyone
+
+def mb_late_ok(cls, path):
+    L = MB_LATE.get(cls, {})
+    return {k: slot for slot in ("g", "p") for k, lp in L.get(slot, {}).items() if lp in ("", path)}
+
+def mb_build_ok(cls, path, skills, late=False):
+    """The build's skills, cleaned: only this class's and this path's, each 0…5, MB_SKPTS points at most. None when it can't be fixed."""
     base, paths = MB_TREE.get(cls, MB_TREE["knight"])
     if path not in paths:
         path = next(iter(paths))
     allowed = set(base) | set(paths[path])
-    out = {}
+    lates = mb_late_ok(cls, path) if late else {}
+    out, slots = {}, set()
     for k, v in (skills or {}).items():
-        if k in allowed:
+        if k in allowed or k in lates:
             v = int(v)
             if v < 0 or v > mb_skmax(k):
                 return None
             if v:
+                if k in lates:
+                    if lates[k] in slots:          # one late skill per slot
+                        return None
+                    slots.add(lates[k])
                 out[k] = v
-    if sum(out.values()) > MB_SKPTS:
+    if sum(out.values()) > (MB_SKPTS_LATE if late else MB_SKPTS):
         return None
     return path, out
-def mb_fill(cls, path, skills):
+def mb_fill(cls, path, skills, late=False):
     """Points left unspent go round the skills in order: they only change how the fighter fights on the map."""
     base, paths = MB_TREE.get(cls, MB_TREE["knight"])
     order = list(base) + list(paths[path])
-    left, i = MB_SKPTS - sum(skills.values()), 0
+    left, i = (MB_SKPTS_LATE if late else MB_SKPTS) - sum(skills.values()), 0
     while left > 0 and i < 400:
         k = order[i % len(order)]
         if skills.get(k, 0) < mb_skmax(k):
@@ -4521,7 +6021,7 @@ def mb_fill(cls, path, skills):
             left -= 1
         i += 1
     return skills
-MB_CLASSES = ("knight", "mage", "necro", "gladiator", "samurai")   # must match L.CLASS_ORDER in the game
+MB_CLASSES = ("knight", "mage", "necro", "gladiator", "samurai", "shaman", "executioner", "fairy", "pistoleer", "candle")   # must match L.CLASS_ORDER in the game
 MB_LOOKAHEAD = 12.0
 MB_LEAD_IN = 12.0          # seconds between the draw and the first blow: clients load the battle
 MB_ENGINE = os.path.join(HERE, "mb_engine.js")
@@ -4863,7 +6363,9 @@ def mb_new(user, body):
         plan_at = reg_ends + delay * 60 + (MB_LEAD_IN if delay == 0 else 0)
         db.execute("INSERT INTO mb_games(id, chat_id, chat_title, by_uid, title, prize, conds, max_n, created, reg_ends, plan_at, status, flags) "
                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (gid, chat_id, t.get("t", ""), user["id"], title, prize, json.dumps({"chan": chan, "nft": nnft, "prem": 1 if body.get("prem") else 0, "places": places, "prizes": prizes, "pimg": pimg, "purl": purl}),
+                   (gid, chat_id, t.get("t", ""), user["id"], title, prize, json.dumps({"chan": chan, "nft": nnft, "prem": 1 if body.get("prem") else 0, "places": places, "prizes": prizes, "pimg": pimg, "purl": purl,
+                                                  "late": 1 if body.get("late") else 0, "mode": body.get("mode") if body.get("mode") in ("rooms", "fair") else "arena",
+                                                  "kit": body.get("kit") if body.get("kit") in MB_KITS else "steel"}),
                     mx, now, reg_ends, plan_at, "reg", json.dumps({"paid": price + sk_cost, "sk": sk_cost})))
         db.commit()
         g = _mb_row(gid)
@@ -4952,7 +6454,8 @@ def mb_check(g, uid, user=None):
     if not r.get("ok"):
         return "Не получилось проверить, что ты в чате розыгрыша. Попробуй ещё раз."
     if st in ("left", "kicked") or (st == "restricted" and not (r.get("result") or {}).get("is_member")):
-        return "Участвовать могут только участники чата, где идёт розыгрыш."
+        un = _mb_chat_un(g["chat_id"])
+        return "Участвовать могут только участники чата, где идёт розыгрыш." + (f" Вступи в чат: t.me/{un} — и попробуй снова." if un else "")
     c = g["conds"]
     # v273: Telegram itself puts is_premium into the signed launch data, so it can't be faked from the game
     if c.get("prem") and not (user or {}).get("is_premium"):
@@ -4973,9 +6476,11 @@ def mb_check(g, uid, user=None):
             return f"Нужно не меньше {need} NFT-{plural_ru(need, 'подарка', 'подарков', 'подарков')} в профиле, у тебя {have}. Считаются только улучшенные подарки, видимые в профиле."
     return None
 
+MB_SHOWN = ("shaman", "executioner", "fairy", "pistoleer", "candle")   # v372: the classes players may pick (must match L.CLASS_PICK)
+
 def _mb_default_cls(uid):
     r = db.execute("SELECT cls FROM players WHERE id=?", (uid,)).fetchone()
-    return r[0] if r and r[0] in MB_CLASSES else "knight"
+    return r[0] if r and r[0] in MB_SHOWN else MB_SHOWN[0]
 
 def mb_join(user, body):
     gid = mb_clean_gid(body.get("gid"))
@@ -5012,8 +6517,13 @@ def mb_fighter(user, body):
     sk = body.get("skills") or {}
     if cls not in MB_CLASSES or not isinstance(sk, dict):
         return 400, {"ok": False}
+    with db_lock:
+        g = _mb_row(gid) if gid else None
+    late = bool(g and (g["conds"] or {}).get("late"))
+    kit = (g["conds"] or {}).get("kit") if g else None       # v291: the kit is the organizer's choice, the same for all
+    kit = kit if kit in MB_KITS else "steel"
     try:
-        b = mb_build_ok(cls, str(body.get("path", "")), sk)
+        b = mb_build_ok(cls, str(body.get("path", "")), sk, late)
     except (TypeError, ValueError):
         b = None
     if not b:
@@ -5022,11 +6532,51 @@ def mb_fighter(user, body):
         g = _mb_row(gid) if gid else None
         if not g or g["status"] != "reg":
             return 409, {"ok": False, "reason": "Битва уже началась: бойца не изменить."}
-        n = db.execute("UPDATE mb_players SET cls=?, stats=? WHERE pk=?", (cls, json.dumps({"path": b[0], "skills": b[1]}), f"{gid}:{user['id']}")).rowcount
+        n = db.execute("UPDATE mb_players SET cls=?, stats=? WHERE pk=?", (cls, json.dumps({"path": b[0], "skills": b[1], "kit": kit}), f"{gid}:{user['id']}")).rowcount
         db.commit()
     if n:
-        mb_rate_bg(cls, b[0], b[1])
+        mb_rate_bg(cls, b[0], b[1], kit, late)
     return (200, {"ok": True}) if n else (404, {"ok": False, "reason": "Сначала зарегистрируйся."})
+
+def mb_wipe(g, notice):
+    """v328: a massacre that was cancelled leaves nothing behind (owner's request 05.12):
+    the announcement and the «pinned» service line are deleted, the pin goes, the players' entries and the game itself
+    are removed from the base; the short «cancelled» note stays a minute and deletes itself."""
+    cid, mid = g["chat_id"], g.get("post_mid") or 0
+    if mid:
+        tg_try("unpinChatMessage", chat_id=cid, message_id=mid)
+        tg_try("deleteMessage", chat_id=cid, message_id=mid)
+    pin = int(((g.get("flags") or {}) if isinstance(g.get("flags"), dict) else {}).get("pin_mid", 0) or 0)
+    if pin:
+        tg_try("deleteMessage", chat_id=cid, message_id=pin)
+    with db_lock:
+        db.execute("DELETE FROM mb_players WHERE gid=?", (g["id"],))
+        db.execute("DELETE FROM mb_games WHERE id=?", (g["id"],))
+        db.commit()
+    r = tg_try("sendMessage", chat_id=cid, text=notice, parse_mode="HTML")
+    if r.get("ok") and isinstance(r.get("result"), dict):
+        nm = r["result"]["message_id"]
+        threading.Timer(60, lambda: tg_try("deleteMessage", chat_id=cid, message_id=nm)).start()
+
+def mb_pin_seen(msg):
+    """v328: the «bot pinned …» service line of a massacre post: remembered, so a cancel deletes it too."""
+    try:
+        pm = msg.get("pinned_message") or {}
+        if not pm or (msg.get("from") or {}).get("id") != BOT_ID:
+            return False
+        cid, pmid = msg["chat"]["id"], pm.get("message_id")
+        with db_lock:
+            row = db.execute("SELECT id, flags FROM mb_games WHERE chat_id=? AND post_mid=?", (cid, pmid)).fetchone()
+            if not row:
+                return False
+            fl = json.loads(row[1] or "{}") if isinstance(row[1], str) else (row[1] or {})
+            fl["pin_mid"] = msg["message_id"]
+            db.execute("UPDATE mb_games SET flags=? WHERE id=?", (json.dumps(fl), row[0]))
+            db.commit()
+        return True
+    except Exception as e:
+        log.warning("mb pin seen: %s", e)
+        return False
 
 def mb_cancel(user, body):
     gid = mb_clean_gid(body.get("gid"))
@@ -5043,31 +6593,71 @@ def mb_cancel(user, body):
             db.execute("UPDATE players SET stars=stars+? WHERE id=?", (paid, g["by_uid"]))
             db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (g["by_uid"], paid, "massacre-refund", 1, time.time()))
         db.commit()
-    tg_try("sendMessage", chat_id=g["chat_id"], text=f"❌ Массовая бойня «{html_esc(g['title'])}» отменена организатором.", parse_mode="HTML")
-    if g["post_mid"]:
-        tg_try("unpinChatMessage", chat_id=g["chat_id"], message_id=g["post_mid"])
+    mb_wipe(g, f"❌ Массовая бойня «{html_esc(g['title'])}» отменена организатором.")
     return 200, {"ok": True}
 
 def _mb_canon(proto):
     return json.dumps(proto, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
-def _mb_parts(rows):
+def _mb_parts(rows, late=False, kit_all="steel"):
     parts = []
     for uid, name, un, cls, st in rows:
         cls = cls if cls in MB_CLASSES else "knight"
         raw = json.loads(st or "{}")
         try:
-            bd = mb_build_ok(cls, str(raw.get("path", "")), raw.get("skills") or {}) or mb_build_ok(cls, "", {})
+            bd = mb_build_ok(cls, str(raw.get("path", "")), raw.get("skills") or {}, late) or mb_build_ok(cls, "", {})
         except (TypeError, ValueError, AttributeError):
             bd = mb_build_ok(cls, "", {})
-        parts.append({"uid": uid, "name": name, "username": un or "", "cls": cls, "path": bd[0], "skills": mb_fill(cls, bd[0], dict(bd[1]))})
+        kit = kit_all if kit_all in MB_KITS else "steel"
+        parts.append({"uid": uid, "name": name, "username": un or "", "cls": cls, "path": bd[0], "skills": mb_fill(cls, bd[0], dict(bd[1]), late), "kit": kit})
     return parts
 
 def mb_draw(gid):
     """Registration is over: freeze the fighters and draw the order of deaths. Runs once per game (status changes under the lock)."""
     with db_lock:
         pre = db.execute("SELECT uid, name, username, cls, stats FROM mb_players WHERE gid=? ORDER BY joined, pk", (gid,)).fetchall()
-    mb_rate([(p["cls"], p["path"], p["skills"]) for p in _mb_parts(pre)])     # v263: the builds' weights, outside the lock
+        g0 = _mb_row(gid)
+    late = bool(g0 and (g0["conds"] or {}).get("late"))
+    rooms = bool(g0 and (g0["conds"] or {}).get("mode") == "rooms")
+    fair = bool(g0 and (g0["conds"] or {}).get("mode") == "fair")     # v318 the honest arena: the battle itself decides
+    kit0 = (g0["conds"] or {}).get("kit", "steel") if g0 else "steel"
+    RR, rseed = None, _mb_rng.getrandbits(31)
+    if rooms:          # v290 «Комнаты»: the honest fight, run once now (Node, the game's engine); outside the lock
+        pp = _mb_parts(pre, late, kit0)
+        if len(pp) >= 2 and NODE and os.path.exists(MB_ENGINE):
+            try:
+                q = {"mode": "rooms", "level": 150 if late else 30, "seed": rseed,
+                     "fighters": [{"cls": x["cls"], "path": x["path"], "skills": x["skills"], "kit": x["kit"]} for x in pp]}
+                pr = subprocess.run([NODE, MB_ENGINE], input=json.dumps(q).encode(), capture_output=True, timeout=600)
+                RR = json.loads(pr.stdout.decode() or "{}")
+                if not RR.get("order") or len(RR["order"]) != len(pp):
+                    log.warning("mb rooms: %s", (RR.get("error") or pr.stderr.decode()[-300:]))
+                    RR = None
+                else:
+                    RR["uids"] = [x["uid"] for x in pp]
+            except Exception as e:
+                log.warning("mb rooms: %s", e)
+                RR = None
+    elif fair:         # v318: the whole battle runs once now on the server (Node), no draw — who falls, when and to whom
+        pp = _mb_parts(pre, late, kit0)
+        if len(pp) >= 2 and NODE and os.path.exists(MB_ENGINE):
+            try:
+                q = {"mode": "fair", "late": 1 if late else 0, "seed": rseed,
+                     "fighters": [{"cls": x["cls"], "path": x["path"], "skills": x["skills"], "kit": x["kit"]} for x in pp]}
+                pr = subprocess.run([NODE, MB_ENGINE], input=json.dumps(q).encode(), capture_output=True, timeout=600)
+                RR = json.loads(pr.stdout.decode() or "{}")
+                if not RR.get("order") or len(RR["order"]) != len(pp):
+                    log.warning("mb fair: %s", (RR.get("error") or pr.stderr.decode()[-300:]))
+                    RR = None
+                else:
+                    RR["uids"] = [x["uid"] for x in pp]
+            except Exception as e:
+                log.warning("mb fair: %s", e)
+                RR = None
+        if RR is None:
+            mb_rate([(p["cls"], p["path"], p["skills"], p["kit"]) for p in pp], late)
+    else:
+        mb_rate([(p["cls"], p["path"], p["skills"], p["kit"]) for p in _mb_parts(pre, late, kit0)], late)     # v263: the builds' weights, outside the lock
     with db_lock:
         g = _mb_row(gid)
         if not g or g["status"] != "reg":
@@ -5081,27 +6671,41 @@ def mb_draw(gid):
             cancel = True
         else:
             cancel = False
-            parts = _mb_parts(rows)
-            ws = mb_rate([(p["cls"], p["path"], p["skills"]) for p in parts])
-            for p, w in zip(parts, ws):
-                p["w"] = w
-            # the weighted draw (Efraimidis–Spirakis): each fighter draws u^(1/w); the highest survives, so a fighter wins
-            # with probability w / (sum of all w), and the lower draws fall first
-            keys = [_mb_rng.random() ** (1.0 / max(0.01, p["w"])) for p in parts]
-            order = sorted(range(len(parts)), key=lambda i: keys[i])
-            seed = _mb_rng.getrandbits(31)
+            parts = _mb_parts(rows, late, kit0)
+            extra = {}
+            if rooms and RR and RR.get("uids") == [p["uid"] for p in parts]:
+                # v290 «Комнаты»: the order is the honest fight's (who fell first, the duel's loser, the duel's winner)
+                order, seed = RR["order"], rseed
+                extra = {"mode": "rooms", "level": 150 if late else 30, "rooms": RR.get("rooms") or [], "fin": RR.get("fin")}
+                if RR.get("T"):     # v296: real time — each falls when his own fight ends, the final when the last two are left
+                    extra.update({"T": RR["T"], "d0": RR.get("d0", 0)})
+            elif fair and RR and RR.get("uids") == [p["uid"] for p in parts]:
+                # v318 the honest arena: the order, the times and the killers are the battle's own; everyone weighs 1
+                order, seed = RR["order"], rseed
+                extra = {"mode": "fair", "T": RR["T"], "flog": RR["log"]}
+            else:
+                if fair:
+                    log.warning("mb %s: fair battle missing — fell back to the draw", gid)
+                ws = mb_rate([(p["cls"], p["path"], p["skills"], p["kit"]) for p in parts], late)
+                for p, w in zip(parts, ws):
+                    p["w"] = w
+                # the weighted draw (Efraimidis–Spirakis): each fighter draws u^(1/w); the highest survives, so a fighter wins
+                # with probability w / (sum of all w), and the lower draws fall first
+                keys = [_mb_rng.random() ** (1.0 / max(0.01, p["w"])) for p in parts]
+                order = sorted(range(len(parts)), key=lambda i: keys[i])
+                seed = _mb_rng.getrandbits(31)
+                if rooms:
+                    log.warning("mb %s: rooms result missing — fell back to the draw", gid)
             start_at = max(now + MB_LEAD_IN, g["plan_at"])
             proto = {"game": gid, "chat": g["chat_id"], "title": g["title"], "prize": g["prize"], "drawn": round(now, 3),
                      "start": round(start_at, 3), "fighters": parts, "order": order, "seed": seed}
+            proto.update(extra)
             h = hashlib.sha256(_mb_canon(proto)).hexdigest()
             db.execute("UPDATE mb_games SET status='running', n=?, seed=?, ord=?, proto=?, hash=?, start_at=?, winner=? WHERE id=? AND status='reg'",
                        (len(parts), seed, json.dumps(order), json.dumps(proto, ensure_ascii=False), h, start_at, parts[order[-1]]["uid"], gid))
             db.commit()
     if cancel:
-        tg_try("sendMessage", chat_id=g["chat_id"], parse_mode="HTML",
-               text=f"❌ Массовая бойня «{html_esc(g['title'])}» отменена: участников меньше двух.")
-        if g["post_mid"]:
-            tg_try("unpinChatMessage", chat_id=g["chat_id"], message_id=g["post_mid"])
+        mb_wipe(g, f"❌ Массовая бойня «{html_esc(g['title'])}» отменена: участников меньше двух.")
         return
     threading.Thread(target=mb_compute, args=(gid,), daemon=True).start()
     threading.Thread(target=mb_tell_fighters, args=(g, [p["uid"] for p in parts], start_at), daemon=True).start()
@@ -5109,7 +6713,9 @@ def mb_draw(gid):
            text=(f"🔥 <b>{html_esc(g['title'])}</b>\n<i>Регистрация закрыта</i>\n\n"
                  f"👥 Бойцов: <b>{len(parts)}</b>\n🗡 Битва начнётся {mb_tgtime(start_at, 'через ' + str(int(start_at - time.time() + 0.5)) + ' с')}\n\n"
                  + mb_prizes_text(g) + "\n\n"
-                 "<blockquote>Жребий с учётом прокачки уже брошен. Проверить, что результат не подменили, можно в игре: «Реплей бойни» → «Проверить протокол».</blockquote>"),
+                 + ("<blockquote>Честный бой: исход решает сама битва, без жребия и без подыгрывания — урон проходит как есть. Проверить, что результат не подменили, можно в игре: «Реплей бойни» → «Проверить протокол».</blockquote>"
+                  if extra.get("mode") == "fair" else
+                  "<blockquote>Жребий с учётом прокачки уже брошен. Проверить, что результат не подменили, можно в игре: «Реплей бойни» → «Проверить протокол».</blockquote>")),
            reply_markup={"inline_keyboard": [[{"text": "📺 Смотреть трансляцию", "url": app_link("mb_" + gid)}]]})
 
 def mb_tell_fighters(g, uids, start_at):
@@ -5139,27 +6745,28 @@ def mb_tell_fighters(g, uids, start_at):
 MB_W_MIN, MB_W_MAX, MB_W_POW = 0.7, 1.5, 3.5
 _mb_wcache = {}
 
-def _mb_bkey(cls, path, skills):
-    return f"{cls}|{path}|" + ",".join(f"{k}:{v}" for k, v in sorted((skills or {}).items()) if v)
+def _mb_bkey(cls, path, skills, kit="steel", late=False):
+    return f"{'L' if late else ''}{cls}|{path}|{kit}|" + ",".join(f"{k}:{v}" for k, v in sorted((skills or {}).items()) if v)
 
 def mb_weight_of(ratio):
     return round(max(MB_W_MIN, min(MB_W_MAX, (ratio or 1) ** MB_W_POW)), 3)
 
-def mb_rate(builds):
-    """[(cls, path, skills)] already filled → [weight]. Unknown builds go to Node in one run; without Node everyone gets ×1."""
-    keys = [_mb_bkey(*b) for b in builds]
+def mb_rate(builds, late=False):
+    """[(cls, path, skills, kit)] already filled → [weight]. Unknown builds go to Node in one run; without Node everyone gets ×1."""
+    builds = [tuple(b) + (("steel",) if len(b) < 4 else ()) for b in builds]
+    keys = [_mb_bkey(*b, late=late) for b in builds]
     miss = [i for i, k in enumerate(keys) if k not in _mb_wcache]
     if miss and NODE and os.path.exists(MB_ENGINE):
         defaults = {}
         for c in MB_CLASSES:
             p0 = next(iter(MB_TREE[c][1]))
-            defaults[c] = {"cls": c, "path": p0, "skills": mb_fill(c, p0, {})}
+            defaults[c] = {"cls": c, "path": p0, "skills": mb_fill(c, p0, {}, late)}
         uniq = {}
         for i in miss:
             uniq.setdefault(keys[i], builds[i])
-        pdef = {f"{c}|{pp}": {"cls": c, "path": pp, "skills": mb_fill(c, pp, {})} for c in MB_CLASSES for pp in MB_TREE[c][1]}
-        q = {"mode": "rate", "level": 30, "defaults": defaults, "pathDefaults": pdef,
-             "builds": [{"cls": b[0], "path": b[1], "skills": b[2]} for b in uniq.values()]}
+        pdef = {f"{c}|{pp}": {"cls": c, "path": pp, "skills": mb_fill(c, pp, {}, late)} for c in MB_CLASSES for pp in MB_TREE[c][1]}
+        q = {"mode": "rate", "level": 150 if late else 30, "defaults": defaults, "pathDefaults": pdef,
+             "builds": [{"cls": b[0], "path": b[1], "skills": b[2], "kit": b[3]} for b in uniq.values()]}
         try:
             p = subprocess.run([NODE, MB_ENGINE], input=json.dumps(q).encode(), capture_output=True, timeout=90)
             r = json.loads(p.stdout.decode() or "{}")
@@ -5169,11 +6776,11 @@ def mb_rate(builds):
             log.warning("mb rate: %s", e)
     return [_mb_wcache.get(k, 1.0) for k in keys]
 
-def mb_rate_bg(cls, path, skills):
+def mb_rate_bg(cls, path, skills, kit="steel", late=False):
     """A player changed his build: work its weight out now, so the draw doesn't wait for it."""
     try:
-        bd = mb_build_ok(cls, path, skills) or mb_build_ok(cls, "", {})
-        threading.Thread(target=mb_rate, args=([(cls, bd[0], mb_fill(cls, bd[0], dict(bd[1])))],), daemon=True).start()
+        bd = mb_build_ok(cls, path, skills, late) or mb_build_ok(cls, "", {})
+        threading.Thread(target=mb_rate, args=([(cls, bd[0], mb_fill(cls, bd[0], dict(bd[1]), late), kit)], late), daemon=True).start()
     except Exception:
         pass
 
@@ -5191,7 +6798,15 @@ def mb_compute(gid):
         proto = json.loads(g["proto"])
         parts, order, seed = proto["fighters"], proto["order"], proto["seed"]
         log_rows = None
-        if NODE and os.path.exists(MB_ENGINE):
+        if proto.get("mode") == "fair" and proto.get("flog"):
+            log_rows = proto["flog"]          # v318: the honest battle already ran (row: k, victim, killer, time)
+        if proto.get("mode") == "rooms":
+            # v290: who falls when follows the battle's timeline; monsters take everyone but the duel's loser (row: …, room)
+            T = proto.get("T") or mb_timeline(len(parts))[1]
+            rms = proto.get("rooms") or []
+            log_rows = [[k, v, (order[-1] if k == len(order) - 2 else -1), round(T[k], 2), (rms[v] if v < len(rms) else 0)]
+                        for k, v in enumerate(order[:-1])]
+        if log_rows is None and NODE and os.path.exists(MB_ENGINE):
             try:
                 q = {"fighters": [{"cls": p["cls"]} for p in parts], "order": order, "seed": seed}
                 p = subprocess.run([NODE, MB_ENGINE], input=json.dumps(q).encode(), capture_output=True, timeout=120)
@@ -5238,9 +6853,11 @@ def _mb_snapshot(gid):
     c = {"at": now, "g": g, "n": n, "players": players}
     if g["proto"]:
         proto = json.loads(g["proto"])
-        c["fighters"] = [[p["username"] or p["name"], p["cls"], p.get("path", ""), p.get("skills", {}), p.get("w", 1)] for p in proto["fighters"]]
+        c["fighters"] = [[p["username"] or p["name"], p["cls"], p.get("path", ""), p.get("skills", {}), p.get("w", 1), p.get("kit", "steel")] for p in proto["fighters"]]
         c["uid2i"] = {p["uid"]: i for i, p in enumerate(proto["fighters"])}
-        c["T"] = mb_timeline(len(proto["fighters"]))[1]
+        c["T"] = proto.get("T") or mb_timeline(len(proto["fighters"]))[1]
+        c["d0"] = proto.get("d0")
+        c["mode"], c["level"], c["fin"] = proto.get("mode", "arena"), proto.get("level", 30), proto.get("fin")
         c["log"] = json.loads(g["log"]) if g["log"] else None
     _mb_cache[gid] = c
     return c
@@ -5257,12 +6874,26 @@ def mb_state(user, q):
            "manage": user["id"] == g["by_uid"] or user["id"] in ADMIN_IDS}
     me = c["players"].get(user["id"])
     if me:
-        out["me"] = {"joined": True, "cls": me[0], "path": me[1].get("path", ""), "skills": me[1].get("skills", {})}
+        out["me"] = {"joined": True, "cls": me[0], "path": me[1].get("path", ""), "skills": me[1].get("skills", {}), "kit": me[1].get("kit", "steel")}
+    if c.get("mode") == "fair":
+        out["mode"] = "fair"
+    if c.get("mode") == "rooms":
+        out["mode"], out["level"] = "rooms", c.get("level", 30)
+        if c.get("d0") is not None:
+            out["rt"] = 1           # v296: the rooms play in real time
+        if c.get("fin"):
+            out["fseed"] = c["fin"].get("seed")
+            Tn = c.get("T") or []
+            # the two finalists (their duel's sides) only when the final is near: before that they would give the ending away
+            if g["status"] == "done" or (len(Tn) >= 2 and now - g["start_at"] + MB_LOOKAHEAD >= Tn[max(0, len(Tn) - 2)]):
+                out["fab"] = [c["fin"].get("a"), c["fin"].get("b")]
+                if c.get("d0") is not None:
+                    out["d0"] = c["d0"]
     if "fighters" in c:
         i = c["uid2i"].get(user["id"])
         out["me"] = {"joined": i is not None, "idx": i}
         if i is not None:
-            out["me"].update({"cls": c["fighters"][i][1], "path": c["fighters"][i][2], "skills": c["fighters"][i][3]})
+            out["me"].update({"cls": c["fighters"][i][1], "path": c["fighters"][i][2], "skills": c["fighters"][i][3], "kit": c["fighters"][i][5]})
         out["n"] = len(c["fighters"])
         out["fighters"] = c["fighters"]
         out["seed"] = g["seed"]
@@ -5276,7 +6907,9 @@ def mb_state(user, q):
                 frm = 0
             t = now - g["start_at"]
             done = g["status"] == "done"
-            out["log"] = [r[:3] for r in c["log"][frm:] if done or c["T"][r[0]] <= t + MB_LOOKAHEAD]
+            rt = c.get("d0") is not None      # v296 rooms in real time: the row carries its time (the game shows each fight to its end)
+            fr = c.get("mode") == "fair"      # v318 the honest arena: each row carries the moment it really happened
+            out["log"] = [(r[:3] + [r[4]] + ([r[3]] if rt else []) if len(r) > 4 else (r[:4] if fr else r[:3])) for r in c["log"][frm:] if done or c["T"][r[0]] <= t + MB_LOOKAHEAD]
         if g["status"] == "done":
             out["winner"] = c["uid2i"].get(g["winner"])
     return 200, out
@@ -5297,6 +6930,45 @@ def mb_mine(user):
                           "AND (g.by_uid=? OR g.id IN (SELECT gid FROM mb_players WHERE uid=?)) ORDER BY g.created DESC LIMIT 5",
                           (user["id"], user["id"])).fetchall()
     return 200, {"ok": True, "games": [{"gid": r[0], "title": r[1], "status": r[2], "chat": r[5] or ""} for r in rows]}
+
+# ---- v318: open massacres for the «Рейд» tab — only those in PUBLIC chats (the chat has an @username: anyone can come in)
+_mb_pub_un = {}
+def _mb_chat_un(cid):
+    """The chat's @username ('' for a private chat); asked from Telegram once in 6 hours."""
+    c = _mb_pub_un.get(cid)
+    if c and time.time() - c[1] < 6 * 3600:
+        return c[0]
+    r = tg_try("getChat", chat_id=cid)
+    un = ((r.get("result") or {}).get("username") or "") if r.get("ok") else (c[0] if c else "")
+    _mb_pub_un[cid] = (un, time.time())
+    return un
+
+_mb_pub_cache = {"at": 0, "games": []}
+def mb_public(user):
+    now = time.time()
+    if now - _mb_pub_cache["at"] > 15:
+        with db_lock:
+            rows = db.execute("SELECT id, chat_id, chat_title, title, prize, conds, max_n, reg_ends, start_at, status, n, finished FROM mb_games "
+                              "WHERE status IN ('reg','running') OR (status='done' AND finished>?) ORDER BY created DESC LIMIT 40",
+                              (now - 6 * 3600,)).fetchall()
+            cnt = {r[0]: (_mb_count(r[0]) if r[9] == "reg" else r[10]) for r in rows}
+        out = []
+        for r in rows:
+            un = _mb_chat_un(r[1])
+            if not un:
+                continue            # a private chat: its massacre stays its own
+            c = json.loads(r[5] or "{}")
+            out.append({"gid": r[0], "title": r[3], "chat": r[2] or "", "link": "https://t.me/" + un, "status": r[9],
+                        "count": cnt.get(r[0], 0), "max": r[6], "mode": c.get("mode", "arena"), "prize": r[4] or "",
+                        "regEnds": int(r[7] * 1000), "startAt": int((r[8] or 0) * 1000),
+                        "conds": {"chan": c.get("chan", ""), "nft": c.get("nft", 0), "prem": c.get("prem", 0)}})
+            if len(out) >= 12:
+                break
+        _mb_pub_cache.update(at=now, games=out)
+    games = _mb_pub_cache["games"]
+    with db_lock:
+        mine = {r[0] for r in db.execute("SELECT gid FROM mb_players WHERE uid=?", (user["id"],)).fetchall()} if games else set()
+    return 200, {"ok": True, "now": int(now * 1000), "games": [dict(g, joined=g["gid"] in mine) for g in games]}
 
 # ---- the bot's posts while the battle runs: one summary every 10 s while the crowd is big, every kill by name at the end
 def _mb_who(p):
@@ -5330,14 +7002,15 @@ threading.Thread(target=_mb_dm_worker, daemon=True).start()
 def _mb_tell_fallen(g, parts, N, rows):
     """Everyone who fell in these rows hears in private who took him out and where he finished."""
     for r in rows:
-        v, k = parts[r[1]], parts[r[2]]
+        v, k = parts[r[1]], (parts[r[2]] if r[2] >= 0 else None)
         if not v.get("uid"):
             continue
         place = N - r[0]
         if place <= int(g["conds"].get("places", 1) or 1):
             continue                    # a prize place: one message at the end, with the place and the killer
+        how = f"Тебя вынес {_mb_who(k)}." if k else f"Ты пал в комнате {(r[4] if len(r) > 4 else 0) + 1}."
         _mb_dm_q.put((v["uid"], f"☠️ <b>{html_esc(g['title'])}</b>: ты выбыл из бойни.\n\n"
-                                f"Тебя вынес {_mb_who(k)}.\nТвоё место: <b>{place}</b> из {N}.",
+                                f"{how}\nТвоё место: <b>{place}</b> из {N}.",
                       _mb_watch_kb(g, "📺 Досмотреть битву")))
 
 def _mb_send(g, text, markup=None):
@@ -5378,7 +7051,10 @@ def mb_progress(g):
     else:
         for r in due:
             alive = N - 1 - r[0]
-            lines.append(f"☠️ {_mb_who(parts[r[1]])} уничтожен бойцом {_mb_who(parts[r[2]])}\n🩸 Осталось бойцов: <b>{alive}</b>")
+            if r[2] < 0:      # v290 «Комнаты»: the monsters took him
+                lines.append(f"☠️ {_mb_who(parts[r[1]])} пал в комнате {(r[4] if len(r) > 4 else 0) + 1}\n🩸 Осталось бойцов: <b>{alive}</b>")
+            else:
+                lines.append(f"☠️ {_mb_who(parts[r[1]])} уничтожен бойцом {_mb_who(parts[r[2]])}\n🩸 Осталось бойцов: <b>{alive}</b>")
             if alive == 2:
                 a, b = [parts[i] for i in range(N) if i not in {x[1] for x in rows[:r[0] + 1]}][:2]
                 lines.append(f"⚔️ <b>Финальная дуэль:</b> {_mb_who(a)} против {_mb_who(b)}")
@@ -5396,7 +7072,7 @@ def mb_progress(g):
         g = _mb_row(g["id"])
         mb_finish(g)
 
-MB_CLS_RU = {"knight": "Рыцарь", "mage": "Маг", "necro": "Некромант", "gladiator": "Гладиатор", "samurai": "Самурай"}
+MB_CLS_RU = {"knight": "Рыцарь", "mage": "Маг", "necro": "Некромант", "gladiator": "Гладиатор", "samurai": "Самурай", "shaman": "Шаман", "executioner": "Палач", "fairy": "Фея", "pistoleer": "Пистольер", "candle": "Свечник"}
 _mb_font = None
 def mb_card_png(cls, name):
     """The winner's card: his class standing in the steel set (a/mbcard_<class>.bin, raw 640×640 RGB),
@@ -5466,11 +7142,22 @@ def mb_finish(g):
         db.commit()
     _mb_cache.pop(g["id"], None)
     w = top[0]
+    # v318: who knocked out the most (monsters in «Комнаты» don't count); a tie goes to the one who stood longer
+    kc, place_of = {}, {v: k for k, v in enumerate(proto.get("order") or [])}
+    for r in json.loads(cur["log"] or "[]"):
+        if r[2] is not None and r[2] >= 0:
+            kc[r[2]] = kc.get(r[2], 0) + 1
+    tk = max(kc, key=lambda i: (kc[i], place_of.get(i, -1))) if kc else None
+    tn = kc.get(tk, 0) if tk is not None else 0
     rows = [f"{MB_MEDAL.get(i, f'{i}.')} {_mb_who(p)}" + (f" — {mb_prize_html(ps[i - 1])}" if i <= len(ps) else "") for i, p in enumerate(top, 1)]
     cap = (f"🏆 <b>Итоги: {html_esc(cur['title'])}</b>\n\n"
            f"Последним на ногах остался {_mb_who(w)}\n\n"
            + ("Призовые места:\n" if len(top) > 1 else "Приз:\n") + "\n".join(rows) + "\n\n"
-           f"👥 Бойцов было {N}. Жребий учитывал прокачку: шанс у каждого от ×0,7 до ×1,5.")
+           + (f"🗡 Больше всех выбил: {_mb_who(proto['fighters'][tk])} — {tn} {plural_ru(tn, 'боец', 'бойца', 'бойцов')}\n\n" if tn > 0 else "")
+           + f"👥 Бойцов было {N}. "
+           + ("Честный бой: исход решила сама битва, без жребия." if proto.get("mode") == "fair"
+              else "Честный бой в комнатах башни." if proto.get("mode") == "rooms"
+              else "Жребий учитывал прокачку: шанс у каждого от ×0,7 до ×1,5."))
     kb = {"inline_keyboard": [[{"text": "🎬 Реплей бойни", "url": app_link("mb_" + cur["id"])}]]}
     killer = {r[1]: r[2] for r in json.loads(cur["log"] or "[]")}
     idx = {id(p): i for i, p in enumerate(proto["fighters"])}
@@ -5479,7 +7166,7 @@ def mb_finish(g):
         if p.get("uid"):
             _mb_dm_q.put((p["uid"], (f"🏆 <b>{html_esc(cur['title'])}</b>: ты победил! Последним на ногах остался именно ты."
                                      if i == 1 else f"🏅 <b>{html_esc(cur['title'])}</b>: ты занял {i} место из {N}."
-                                     + (f"\nТебя вынес {_mb_who(proto['fighters'][k])}." if k is not None else ""))
+                                     + (f"\nТебя вынес {_mb_who(proto['fighters'][k])}." if k is not None and k >= 0 else ""))
                           + (("\n\nТвой приз: " + mb_prize_html(ps[i - 1]) + ". "
                               + ("Пропуски уже на твоём счёте в игре." if ps[i - 1].get("sk") and ps[i - 1]["n"] == mb_sk_txt(ps[i - 1]["sk"])
                                  else "Пропуски уже на твоём счёте, остальное — организатор свяжется с тобой." if ps[i - 1].get("sk")
@@ -5496,6 +7183,8 @@ def mb_finish(g):
         _mb_send(cur, cap, kb)
     if cur["post_mid"]:
         tg_try("unpinChatMessage", chat_id=cur["chat_id"], message_id=cur["post_mid"])
+    if (cur.get("flags") or {}).get("pin_mid"):       # v328: the «pinned» service line goes with the pin
+        tg_try("deleteMessage", chat_id=cur["chat_id"], message_id=cur["flags"]["pin_mid"])
     tg_try("sendMessage", chat_id=cur["by_uid"], parse_mode="HTML",
            text=f"🏆 Бойня «{html_esc(cur['title'])}» окончена. Кому что отдать (пропуски бот уже начислил сам):\n"
                 + "\n".join(f"{i}. {_mb_who(p)} (id {p['uid']})" + (f" — {mb_prize_html(ps[i - 1])}" if i <= len(ps) else "") for i, p in enumerate(top, 1)),
@@ -5662,6 +7351,10 @@ class Handler(BaseHTTPRequestHandler):
             if not u:
                 return self.send_json(401, {"ok": False, "reason": "not signed in"})
             ensure_player(u)
+            if path == "/api/gate":
+                return self.send_json(*gate_get(u, f))
+            if not gate_pass(u, f):     # v354: the game is shut — only the owner and those he let in
+                return self.send_json(423, {"ok": False, "gate": 1, "reason": "gate"})
             if path == "/api/leaderboard/page":
                 return self.send_json(*leaderboard_page(u, urllib.parse.parse_qs(url.query)))
             if path == "/api/leaderboard":
@@ -5672,6 +7365,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(*mb_proto(u, urllib.parse.parse_qs(url.query)))
             if path == "/api/mb/mine":
                 return self.send_json(*mb_mine(u))
+            if path == "/api/mb/public":
+                return self.send_json(*mb_public(u))
             if path == "/api/mb/chats":
                 return self.send_json(*mb_chats(u, urllib.parse.parse_qs(url.query)))
             if path == "/api/ref":
@@ -5708,6 +7403,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(*gr_mine(u))
             if path == "/api/gr/list":
                 return self.send_json(*gr_list(u))
+            if path == "/api/clan":
+                return self.send_json(*clan_state(u))
+            if path == "/api/clan/search":
+                return self.send_json(*clan_search(u, urllib.parse.parse_qs(url.query).get("q", [""])[0]))
+            if path == "/api/cw/list":
+                return self.send_json(*cw_list(u))
+            if path == "/api/cw/get":
+                return self.send_json(*cw_get(u, urllib.parse.parse_qs(url.query).get("id", [""])[0]))
+            if path == "/api/clan/get":
+                return self.send_json(*clan_get(u, urllib.parse.parse_qs(url.query).get("id", [""])[0]))
+            if path == "/api/admin/clans":
+                return self.send_json(*clan_admin_list(u))
+            if path == "/api/wb":
+                return self.send_json(*wb_state(u))
+            if path == "/api/wb/get":
+                return self.send_json(*wb_get(u, urllib.parse.parse_qs(url.query).get("id", [""])[0]))
             if path == "/api/admin/player":
                 return self.send_json(*admin_player(u, urllib.parse.parse_qs(url.query)))
             if path == "/api/admin/dash":
@@ -5800,6 +7511,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self.body(600_000 if path in ("/api/share/prepare", "/api/duel/card") else 2_000_000 if path == "/api/save" else 16_384 if path == "/api/ev" else 4096)
         if body is None:
             return self.send_json(413, {"ok": False})
+        if path == "/api/admin/gate":
+            return self.send_json(*gate_set(u, body))
+        if not gate_pass(u, f):     # v354: the game is shut — only the owner and those he let in
+            return self.send_json(423, {"ok": False, "gate": 1, "reason": "gate"})
         routes = {
             "/api/score": lambda: submit_score(u, body),
             "/api/hello": lambda: hello(u, f, is_new, body),
@@ -5820,6 +7535,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/admin/rest": lambda: rest_cfg_set(u, body),
             "/api/admin/clslock": lambda: cls_lock_set(u, body),
             "/api/admin/wipe": lambda: admin_wipe(u, body),
+            "/api/admin/cwtest": lambda: admin_cwtest(u, body),
             "/api/admin/skips": lambda: admin_skips(u, body),
             "/api/admin/season": lambda: season_set(u, body),
             "/api/admin/ac": lambda: ac_admin_set(u, body),
@@ -5853,6 +7569,21 @@ class Handler(BaseHTTPRequestHandler):
             "/api/gr/claim": lambda: gr_claim(u, body),
             "/api/gr/bot": lambda: gr_bot(u, body),
             "/api/gr/public": lambda: gr_public(u, body),
+            "/api/cw/challenge": lambda: cw_challenge(u, body),
+            "/api/cw/answer": lambda: cw_answer(u, body),
+            "/api/cw/claim": lambda: cw_claim(u, body),
+            "/api/clan/create": lambda: clan_create(u, body),
+            "/api/clan/join": lambda: clan_join(u, body),
+            "/api/clan/unapply": lambda: clan_unapply(u, body),
+            "/api/clan/decide": lambda: clan_decide(u, body),
+            "/api/clan/daily": lambda: clan_daily(u, body),
+            "/api/clan/leave": lambda: clan_leave(u, body),
+            "/api/clan/kick": lambda: clan_kick(u, body),
+            "/api/admin/clan/del": lambda: clan_admin_del(u, body),
+            "/api/wb/join": lambda: wb_join(u, body),
+            "/api/wb/leave": lambda: wb_leave(u, body),
+            "/api/wb/bot": lambda: wb_bot(u, body),
+            "/api/wb/claim": lambda: wb_claim(u, body),
             "/api/mb/new": lambda: mb_new(u, body),
             "/api/mb/join": lambda: mb_join(u, body),
             "/api/mb/fighter": lambda: mb_fighter(u, body) if rate_ok(u["id"], "mbfighter") else (429, {"ok": False}),
@@ -6333,7 +8064,7 @@ def answer_inline(q):
 
 CLS_RU = {"knight": "Рыцарь", "gunner": "Стрелок", "necro": "Некромант", "assassin": "Ассасин", "gladiator": "Гладиатор", "mage": "Маг",
           "samurai": "Самурай", "duelist": "Дуэлянт", "berserker": "Берсерк", "ranger": "Следопыт", "paladin": "Паладин", "monk": "Монах",
-          "shaman": "Шаман", "orc": "Орк", "vampire": "Вампир"}
+          "shaman": "Шаман", "orc": "Орк", "vampire": "Вампир", "executioner": "Палач", "fairy": "Фея", "pistoleer": "Пистольер", "candle": "Свечник"}
 
 def stats_command(msg):
     """/статистика (or /stats) in a private chat with the bot, admins only: mini-app totals and who is where.
@@ -6648,6 +8379,8 @@ def handle_update(upd):
         except Exception as e:
             log.warning("pre-checkout: %s", e)
         return
+    if (upd.get("message") or {}).get("pinned_message") and mb_pin_seen(upd["message"]):
+        return
     if (upd.get("message") or {}).get("successful_payment"):
         try:
             stars_paid(upd["message"])
@@ -6659,6 +8392,9 @@ def handle_update(upd):
         try:
             if (cq.get("data") or "").startswith("bs:"):
                 boss_callback(cq)
+                return
+            if (cq.get("data") or "").startswith("wp:cl:"):
+                clan_callback(cq)
                 return
             if (cq.get("data") or "").startswith("wp:"):
                 wipe_callback(cq)
@@ -6776,6 +8512,13 @@ def handle_update(upd):
             nft_command(msg)
         except Exception as e:
             log.warning("/nft: %s", e)
+        return
+    if cmd in ("/статистика", "/stats", "/кланы", "/clans") and msg.get("chat", {}).get("type") == "private" \
+            and (cmd in ("/кланы", "/clans") or (text.split() + ["", ""])[1].lower() in ("кланы", "clans")):
+        try:
+            clans_command(msg)
+        except Exception as e:
+            log.warning("/clans: %s", e)
         return
     if cmd in ("/статистика", "/stats") and msg.get("chat", {}).get("type") == "private":
         try:
@@ -6900,8 +8643,10 @@ if __name__ == "__main__":
         check_channel_access()
     # These loops never call getUpdates, so they must run in both modes: with
     # EMBER_NO_BOT the reminders, channel checks and event closings still happen.
+    _mig354()
     threading.Thread(target=reminder_loop, daemon=True).start()
     threading.Thread(target=chan_loop, daemon=True).start()
+    threading.Thread(target=wb_loop, daemon=True).start()
     threading.Thread(target=events_loop, daemon=True).start()
     threading.Thread(target=mb_loop, daemon=True).start()
     threading.Thread(target=housekeeping_loop, daemon=True).start()

@@ -76,7 +76,8 @@ class PostgreSQLAdapter:
             'nft_drops', 'activity', 'gr_claims', 'sessions', 'ghost_offers', 'quest_claims',
             'duel_paid', 'ac_flags', 'ac_state', 'star_pay',
             'partners', 'partner_refs', 'partner_pays',   # v238 partner program
-            'mb_games', 'mb_players', 'mb_msgs', 'mb_chats'   # v264 «Массовая бойня»
+            'mb_games', 'mb_players', 'mb_msgs', 'mb_chats',   # v264 «Массовая бойня»
+            'wb_lobby', 'wb_claims', 'clans', 'clan_members', 'clan_apps'   # v288 world boss, clans (v289 applications)
         ]
         
         # A table may end the statement ("SELECT COUNT(*) FROM saves"): the trailing separator makes the
@@ -101,7 +102,7 @@ class PostgreSQLAdapter:
         
         # v238: the partner tables are created by server.py itself (no TS migration): prefix their CREATE TABLE IF NOT EXISTS too.
         # Only these — the other tables come from the bot's migrations and must not be touched.
-        for table in ('partners', 'partner_refs', 'partner_pays', 'mb_games', 'mb_players', 'mb_msgs', 'mb_chats'):
+        for table in ('partners', 'partner_refs', 'partner_pays', 'mb_games', 'mb_players', 'mb_msgs', 'mb_chats', 'wb_lobby', 'wb_claims', 'clans', 'clan_members', 'clan_apps'):
             result = result.replace(f'EXISTS {table}(', f'EXISTS app_{table}(')
 
         # Convert SQLite syntax to PostgreSQL
@@ -148,6 +149,8 @@ class PostgreSQLAdapter:
                     'app_raid_stats': ['uid', 'ci'],
                     'app_quests': ['uid', 'day', 'quest_id'],
                     'app_gr_claims': ['uid', 'day', 'b'],
+                    'app_wb_claims': ['uid', 'day'],
+                    'app_clan_members': ['uid'],
                     'app_quest_claims': ['uid', 'qid', 'period'],
                     'app_duel_paid': ['uid', 'day'],
                     'app_ghost_offers': ['uid', 'gid'],
@@ -186,6 +189,8 @@ class PostgreSQLAdapter:
                     'app_raid_stats': ['uid', 'ci'],
                     'app_quests': ['uid', 'day', 'quest_id'],
                     'app_gr_claims': ['uid', 'day', 'b'],
+                    'app_wb_claims': ['uid', 'day'],
+                    'app_clan_members': ['uid'],
                     'app_quest_claims': ['uid', 'qid', 'period'],
                     'app_duel_paid': ['uid', 'day'],
                     'app_ghost_offers': ['uid', 'gid'],
