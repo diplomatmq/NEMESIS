@@ -794,7 +794,8 @@ h2 small{font-size:11px;letter-spacing:.06em;color:var(--dim);text-transform:non
 .pz .pzpic img{width:100%;height:auto}
 .pzpic small{font-size:10px;line-height:1.15;color:#2a1a10;overflow-wrap:anywhere}
 .spmore{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:5px;margin-top:6px}
-.spmore:not(.open){display:none}   /* v377: places 4+ fold under a bar */
+.spmore:not(.open){display:none}
+.wbcd{display:inline-block;min-width:2.6em;text-align:left;font-variant-numeric:tabular-nums}   /* v379: the number changes, the line does not move */   /* v377: places 4+ fold under a bar */
 .spmbtn{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:6px;padding:6px 8px;background:#2a1f2e;color:#e8d6a8;font:inherit;font-size:12px;border:0;box-shadow:inset 0 0 0 2px #000,inset 0 0 0 3px #6a5030;cursor:pointer}
 .spmbtn i{font-style:normal;display:inline-block;transition:transform .15s}.spmbtn.open i{transform:rotate(180deg)}
 .pzm{display:flex;flex-direction:column;align-items:center;text-align:center;gap:3px;padding:5px 6px;background:#2a1f2e;box-shadow:inset 0 0 0 2px #000,inset 0 0 0 3px #6a5030;min-width:0}
@@ -8575,7 +8576,9 @@ const SIMQ=[];function simAfter(sec,fn){SIMQ.push({t:SC.time+sec,fn});}
 function simTimers(){if(!SIMQ.length)return;for(let i=SIMQ.length-1;i>=0;i--){const q=SIMQ[i];if(SC.time>=q.t){SIMQ.splice(i,1);try{q.fn();}catch(e){console.error(e);}}}}
 /* v280: the game's sound mixes with the phone's own music (Spotify, Apple Music…) instead of stopping it.
    iPhone (iOS 17+): the Audio Session API — «ambient» sound plays along with other apps and follows the silent switch. */
-function audioAmbient(){try{const a=navigator.audioSession;if(a&&a.type!=='ambient')a.type='ambient';}catch(e){}}
+/* v380 (owner): music ON in the game → 'playback' — the iPhone plays it even with the silent switch on (and pauses the phone's own music);
+   music OFF → 'ambient' as before (the game's sounds mix with the phone's music and obey the silent switch) */
+function audioAmbient(){try{const a=navigator.audioSession;if(!a)return;let want='ambient';try{if(Music.on&&Music.vol>0)want='playback';}catch(e){}if(a.type!==want)a.type=want;}catch(e){}}
 audioAmbient();
 /* ---- MUSIC: two players crossfade between the tower playlist and boss themes ---- */
 const MUSIC_BASE=(window.EMBER_MUSIC||'music/');
@@ -8648,13 +8651,13 @@ function vibIsOn(){try{return localStorage.getItem('ember.vib')!=='0';}catch(e){
 function musPrefSave(){try{localStorage.setItem('ember.mus',JSON.stringify({on:S.musicOn!==false,vol:S.musicVol}));}catch(e){}}
 function musicPrefs(){if(!S)return;let mp=null;try{mp=JSON.parse(localStorage.getItem('ember.mus')||'null');}catch(e){}
   if(mp&&mp.on===false)S.musicOn=false;if(mp&&mp.on===true&&S.musicOn===false)S.musicOn=true;
-  const muted=(mp?mp.vol===0:S.musicVol===0);S.musicVol=muted?0:0.1;Music.vol=S.musicVol;Music.on=S.musicOn!==false;}
+  const muted=(mp?mp.vol===0:S.musicVol===0);S.musicVol=muted?0:0.1;Music.vol=S.musicVol;Music.on=S.musicOn!==false;audioAmbient();}
 function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=true;
   // what played last time is remembered, so each launch starts with a different track of the block
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='378';
+const APP_VER='381';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -10404,7 +10407,7 @@ function pathSection(pts){
 function pathPrompt(){if(S.path||S.level<L.pathLv(S.cls)||!S.cls)return;const PS=L.PATHS[S.cls];
   openModal(`<div class="sheet px px-gold picker"><h3>Выбери путь</h3><p class="note">${L.CLASSES[S.cls].ru} достиг ${L.pathLv(S.cls)} уровня. Одна ветка откроется, вторая закроется. Сменить путь потом можно за звёзды.</p>
     <div class="paths">${PS.map(P=>pathCard(P,true)).join('')}</div><button class="btn sm" data-act="close">Решу позже</button></div>`);}
-const MASTERY_LV=20;
+const MASTERY_LV=35;   // v381 (owner): mastery opens on level 35 (was 20)
 const mPct=v=>{const r=Math.round(v*10)/10;return String(r).replace('.',',');};
 const softPct=v=>v<=30?v:Math.round(30+90*(1-Math.exp(-(v-30)/120)));   // the same curve as in heroStats
 const MASTERY=[
@@ -10424,7 +10427,7 @@ const MASTERY=[
    those branches end there, and points spent above the end come back */
 const mOf=m0=>m0.caster&&L.CASTERS[S.cls]?Object.assign({},m0,m0.caster):m0;
 const mMax=m0=>mOf(m0).max||Infinity;
-function masteryClamp(){let back=0;for(const m0 of MASTERY){const id='m_'+m0.id,lv=S.skills[id]||0,mx=mMax(m0);if(lv>mx){back+=lv-mx;S.skills[id]=mx;}}return back;}
+function masteryClamp(){let back=0;for(const m0 of MASTERY){const id='m_'+m0.id,lv=S.skills[id]||0,mx=S.level<MASTERY_LV?0:mMax(m0);if(lv>mx){back+=lv-mx;if(mx)S.skills[id]=mx;else delete S.skills[id];}}return back;}   // v381: below the opening level mastery holds nothing — the points come back
 const masteryTotal=()=>MASTERY.reduce((a,m)=>a+(S.skills['m_'+m.id]||0),0);
 function masteryTitle(n){return n>=100?'Легенда Ебашни':n>=60?'Грандмастер':n>=30?'Мастер':n>=10?'Ветеран':'Ученик';}
 function masterySection(pts){
@@ -11355,7 +11358,8 @@ let wbSync=0;
 var wbQSeen=new Set();
 async function wbRefresh(){if(!(window.EmberNet&&EmberNet.tg&&EmberNet.wb))return;let r=null;try{r=await EmberNet.wb();}catch(e){}if(!r||!r.ok)return;
   if((r.level||0)<S.level&&Date.now()-wbSync>20000){wbSync=Date.now();try{await cloudFlush();}catch(e){}try{const r2=await EmberNet.wb();if(r2&&r2.ok)r=r2;}catch(e){}}   // v296: the server had an older save of the hero
-  const was=JSON.stringify(WBM);WBM=r;
+  const strip=o=>JSON.stringify(o,(k,v)=>k==='start_in'?v!=null:k==='_at'?undefined:v);   // v379: the countdown ticks by itself — a new number from the server is no reason to redraw the page
+  const was=strip(WBM),now0=Date.now();WBM=r;{const mark=x=>{if(x&&x.start_in!=null)x._at=now0+x.start_in*1000;};mark(r.mine);(r.bosses||[]).forEach(mark);}
   // my queue just went into battle: open the replay (once)
   const fresh=(r.recent||[]).find(x=>!wbSeenDone.includes(x.id)&&x.at&&Date.now()/1000-x.at<600);
   if(fresh&&!GRS&&!fight&&!duel){wbSeenDone.push(fresh.id);if(wbSeenDone.length>30)wbSeenDone.shift();try{localStorage.setItem('ember.wbSeen',JSON.stringify(wbSeenDone));}catch(e){}
@@ -11364,7 +11368,11 @@ async function wbRefresh(){if(!(window.EmberNet&&EmberNet.tg&&EmberNet.wb))retur
   if(!r.mine){for(const q of (r.bosses||[]))if(q.n>0&&!wbQSeen.has(q.id)&&!GRS&&!fight&&!duel){wbQSeen.add(q.id);toast(`Собирается очередь на общего босса: ${esc(wbBossRu(q.b))} ${q.b} ур. · ${q.n}/${L.WB_MAX}. Мир → Рейд`,UI.skull);SFX.play('buff');break;}}
   grBarUpd();
   clearTimeout(wbPollT);wbPollT=setTimeout(wbRefresh,r.mine?3000:(tab==='path'&&pathView==='raid')?15000:45000);
-  if(was!==JSON.stringify(WBM)&&tab==='path'&&pathView==='raid'&&$('modal').hidden)renderPath();}
+  if(was!==strip(WBM)&&tab==='path'&&pathView==='raid'&&$('modal').hidden)renderPath();else wbTick();}
+/* v379: «бой через N с» counts down every second in place (the page is not redrawn) */
+const wbCd=x=>`<b class="wbcd" data-at="${x._at||Date.now()+(x.start_in||0)*1000}">${Math.max(0,Math.ceil(((x._at||0)-Date.now())/1000))||x.start_in||0} с</b>`;
+function wbTick(){const now=Date.now();document.querySelectorAll('.wbcd').forEach(el=>{const n=Math.max(0,Math.ceil((+el.dataset.at-now)/1000));const t=n+' с';if(el.textContent!==t)el.textContent=t;});}
+setInterval(wbTick,500);
 /* v338: after a win the world boss waits 6 hours (was: once a day) */
 function wbCdTxt(sec){sec=Math.max(0,sec|0);const h=Math.floor(sec/3600),m=Math.ceil((sec%3600)/60);return h?`${h} ч ${m} мин`:`${Math.max(1,m)} мин`;}
 function wbSection(){
@@ -11374,9 +11382,9 @@ function wbSection(){
   const sb=M.bosses&&M.bosses.length?M.bosses:L.wbFor(S.level).map(b=>({b,n:0}));
   const rows=sb.map(x=>{const b=x.b,inQ=mine&&mine.b===b,t=L.wbType(b);
     return `<li class="grrow"><img class="mini" src="${raidPortrait(t)}" alt=""><span class="ln"><b>${esc(wbBossRu(b))}</b> <small>босс ${b} уровня · для ${b-lo}–${b+hi} ур.</small>
-      <small>в очереди <b>${inQ?mine.n:x.n}/${mx}</b>${(inQ?mine.start_in:x.start_in)!=null?` · бой через <b>${inQ?mine.start_in:x.start_in} с</b>`:` · старт от ${mn}`}</small></span>
+      <small>в очереди <b>${inQ?mine.n:x.n}/${mx}</b>${(inQ?mine.start_in:x.start_in)!=null?` · бой через ${wbCd(inQ?mine:x)}`:` · старт от ${mn}`}</small></span>
       <span class="dbtns">${M.won?`<i class="grok">✓ снова через ${wbCdTxt(M.cd)}</i>`:inQ?`<button class="btn sm" data-act="wb-leave">Выйти</button>`:`<button class="btn sm ember" data-act="wb-join" data-b="${b}" ${wbBusy?'disabled':''}>В очередь</button>`}</span></li>`;}).join('');
-  const q=mine?`<b class="dhead">Ты в очереди · ${mine.n}/${mx}${mine.start_in!=null?` · бой через ${mine.start_in} с`:''}</b><div class="wbq">${mine.members.map(c=>`<span class="wbm" title="${esc(c.name)}">${esc(String(c.name).slice(0,14))} <small>${c.level} ур.</small></span>`).join('')}</div>
+  const q=mine?`<b class="dhead">Ты в очереди · ${mine.n}/${mx}${mine.start_in!=null?` · бой через ${wbCd(mine)}`:''}</b><div class="wbq">${mine.members.map(c=>`<span class="wbm" title="${esc(c.name)}">${esc(String(c.name).slice(0,14))} <small>${c.level} ур.</small></span>`).join('')}</div>
     ${isAdmin()&&mine.n<mx?`<div class="row" style="gap:6px;margin-top:6px"><button class="btn sm" data-act="wb-bot">+ Бот (тест)</button><button class="btn sm ember" data-act="wb-bots">+ Боты до ${mn} (тест)</button></div>`:''}`:'';
   const rec=(M.recent||[]).map(r=>{const sn=fightSeen(r.id);return `<li class="${!sn?'':r.win?'dwin':'dlose'}"><span class="lr">${!sn?'?':r.win?'✓':'✗'}</span><span class="ln">${esc(wbBossRu(r.b))} · ${r.b} ур. <small>${r.at?grWhen(r.at)+' · ':''}${r.test?'тест с ботами · ':''}${!sn?'<b style="color:#f4c95d">посмотри бой — чем закончилось?</b>':r.win?(r.unclaimed?'<b style="color:#f4c95d">награда ждёт</b>':'победа'):'поражение'}</small></span><span class="lc"></span><span class="dbtns"><button class="btn sm grrep" data-act="wb-open" data-id="${esc(r.id)}">▶ ${sn?'Повтор':'Смотреть'}</button></span></li>`;}).join('');
   return `<h2>Общий босс <small>${mn}–${mx} героев</small></h2><div class="raid px px-in">
@@ -11419,7 +11427,7 @@ async function grRefresh(){if(!(window.EmberNet&&EmberNet.tg&&EmberNet.grMine))r
 function grBarUpd(){const el=$('grBar');if(!el)return;const o=((GRM&&GRM.open)||[])[0];
   /* v314: in the WORLD boss's queue — the same bar on every tab, a tap opens the queue */
   if(!o&&!GRS&&WBM&&WBM.mine&&WBM.mine.status!=='done'){const m=WBM.mine,b=m.b;
-    el.innerHTML=`<img src="${raidPortrait(L.wbType(b))}" alt=""><span>Общий босс · ${esc(wbBossRu(b))} ${b} ур.<small>${m.status==='fighting'?'бой идёт…':m.start_in!=null?`бой через ${m.start_in} с`:`ты в очереди — бой начнётся с ${m.min} героев`}</small></span><b class="n">${m.n}/${m.max}</b>`;
+    el.innerHTML=`<img src="${raidPortrait(L.wbType(b))}" alt=""><span>Общий босс · ${esc(wbBossRu(b))} ${b} ур.<small>${m.status==='fighting'?'бой идёт…':m.start_in!=null?`бой через ${wbCd(m)}`:`ты в очереди — бой начнётся с ${m.min} героев`}</small></span><b class="n">${m.n}/${m.max}</b>`;
     el.onclick=()=>{pathView='raid';setTab('path');};el.hidden=false;return;}
   if(!o||GRS){el.hidden=true;return;}
   const n=o.n||1,ready=o.host&&n>=2,fight=!!o.fighting;
@@ -13293,7 +13301,7 @@ document.addEventListener('click',ev=>{
     case'terms':{ev.preventDefault();const u=(window.EMBER_TERMS||(location.origin+'/terms'));try{const W=window.Telegram&&Telegram.WebApp;if(W&&W.openLink&&W.initData)W.openLink(u);else window.open(u,'_blank');}catch(e){window.open(u,'_blank');}break;}
     case'theme':{try{localStorage.setItem('ember.theme',THEME==='old'?'stone':'old');}catch(e){}try{save&&save();}catch(e){}setTimeout(()=>location.reload(),60);break;}
     case'vib':{const on=!vibIsOn();try{localStorage.setItem('ember.vib',on?'1':'0');}catch(e){}el.textContent=on?'Включена':'Выключена';if(on&&window.EmberNet&&EmberNet.haptic)EmberNet.haptic('crit');break;}
-    case'music':S.musicOn=!(S.musicOn!==false);Music.on=S.musicOn;el.textContent=Music.on?'Включена':'Выключена';persist();musPrefSave();if(Music.on){Music.start();Music.want=null;Music.set(musicKind());}else Music.apply();break;
+    case'music':S.musicOn=!(S.musicOn!==false);Music.on=S.musicOn;audioAmbient();el.textContent=Music.on?'Включена':'Выключена';persist();musPrefSave();if(Music.on){Music.start();Music.want=null;Music.set(musicKind());}else Music.apply();break;
     case'd-gold':S.gold+=1000;persist();SFX.play('coin');toast('+1000 золота',UI.coin);renderActive();break;
     case'd-item':{const it=L.makeItem(Math.random,Math.max(1,S.room),L.rollRarity(Math.random),null,S.uid++);addItem(it);persist();toast(`Выдано: <span class="rc${it.rarity}">${esc(it.name)}</span>`,itemIcon(it.tid));renderActive();break;}
     case'd-leg':{const it=L.makeItem(Math.random,Math.max(1,S.room),4,null,S.uid++);addItem(it);persist();SFX.play('legend');toast(`Легендарный: <span class="rc4">${esc(it.name)}</span>`,itemIcon(it.tid));renderActive();break;}
@@ -13427,7 +13435,7 @@ function start(data){
     if(n0){setTimeout(()=>{try{persist();}catch(e){}},500);if(nf)setTimeout(()=>toast(`Сплав теперь считается по-новому: ${nf} ${plural(nf,'сплавленная вещь пересчитана','сплавленные вещи пересчитаны','сплавленных вещей пересчитано')} по числу сплавов`,UI.gear),2200);}}
   for(const it of S.inv){fixName(it);L.capFx(it);}if(S.shop)for(const it of S.shop.items)if(it){fixName(it);L.capFx(it);}if(S.rare)for(const it of S.rare.items)if(it)L.capFx(it);
   if(S.cls&&!L.CLASSES[S.cls])S.cls=null;if(!S.cls)S.skills={};
-  {const back=S.cls?masteryClamp():0;if(back){persist();}if(back)setTimeout(()=>toast(`Мастерство: ${back} ${plural(back,'очко вернулось','очка вернулись','очков вернулись')} — у веток появился максимум`,UI.xp),1500);}
+  {const back=S.cls?masteryClamp():0;if(back){persist();}if(back)setTimeout(()=>toast(`Мастерство: ${back} ${plural(back,'очко вернулось','очка вернулись','очков вернулись')} — ${S.level<MASTERY_LV?`мастерство теперь открывается с ${MASTERY_LV} уровня, очки можно вложить в навыки`:'у веток появился максимум'}`,UI.xp),1500);}
   $('icoHeart').src=UI.heart;$('icoCoin').src=UI.coin;$('icoGear').src=UI.gear;$('icoFarm').src=UI.farm;
   const navIcons={tower:UI.tower,bag:UI.bag,shop:UI.shop,hero:UI.hero,quest:UI.quest,path:UI.path,fort:UI.wheel};
   document.querySelectorAll('.tab').forEach(b=>b.querySelector('img').src=navIcons[b.dataset.tab]);
@@ -13439,7 +13447,7 @@ function start(data){
   SFX.setVol(S.sfxVol!=null?S.sfxVol:1);
   try{$('icoStar').src=STAR_ICON;$('icoSkip').src=TICKET_ICON;$('icoAuto').src=UI.atk;}catch(e){}updAuto();starsRefresh();setTimeout(questsRefresh,1500);setInterval(()=>{if(document.visibilityState==='visible')starsRefresh();},120000);
   if(window.EMBER_STUDIO){setTimeout(studioOpen,50);}else try{showTitle();}catch(e){showErr('title: '+e.message+' @ '+stackOf(e));}
-  document.addEventListener('input',e=>{if(e.target&&e.target.id==='sfxVol'){S.sfxVol=+e.target.value/100;SFX.setVol(S.sfxVol);persist();clearTimeout(SFX.pv);SFX.pv=setTimeout(()=>SFX.play('coin'),120);return;}if(e.target&&e.target.id==='musVol'){S.musicVol=+e.target.value/100;Music.vol=S.musicVol;Music.apply();persist();musPrefSave();}});
+  document.addEventListener('input',e=>{if(e.target&&e.target.id==='sfxVol'){S.sfxVol=+e.target.value/100;SFX.setVol(S.sfxVol);persist();clearTimeout(SFX.pv);SFX.pv=setTimeout(()=>SFX.play('coin'),120);return;}if(e.target&&e.target.id==='musVol'){S.musicVol=+e.target.value/100;Music.vol=S.musicVol;Music.apply();audioAmbient();persist();musPrefSave();}});
   setTimeout(welcome,800);cloudSync();desktopFit();noticePoll();setInterval(noticePoll,60000);
   try{if(sessionStorage.getItem('ember.bad')!=null){const why=sessionStorage.getItem('ember.bad');sessionStorage.removeItem('ember.bad');setTimeout(()=>openModal(`<div class="sheet px"><h3>Сохранение не принято</h3><p class="note" style="font-size:14px;text-align:left">Сервер отклонил прогресс, который невозможно получить в игре${why?` (${esc(why)})`:''}. Герой возвращён к последнему сохранению, которое принял сервер.</p><div class="row"><button class="btn ember" data-act="close">Понятно</button></div></div>`),1200);}
   if(sessionStorage.getItem('ember.wiped')){sessionStorage.removeItem('ember.wiped');setTimeout(()=>openModal(`<div class="sheet px"><h3>Прогресс обнулён</h3><p class="note" style="font-size:14px;color:var(--text)">Администрация башни сбросила прогресс. Начинаем с первого этажа. Звёзды и пропуски остались на счету.</p><button class="btn ember" data-act="close" data-focus>Понятно</button></div>`),1200);}}catch(e){}
