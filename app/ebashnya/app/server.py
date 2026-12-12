@@ -2308,14 +2308,13 @@ def save_put(user, body):
             return 200, {"ok": 0, "wipe": w}
         # v385 W2: both refusals start in shadow — they only write to the log until the owner sets kv «w2:on» (see _w2_on).
         if lowered:
+            log.warning("gen lower%s for %s: %s < %s", " refused" if _w2_on() else " (only noted)", user["id"], gen, base_gen)
             if _w2_on():
                 return 200, {"ok": 0, "score": cur[0] if cur else 0, "gen": base_gen}
-            log.warning("gen lower (only noted) for %s: %s < %s", user["id"], gen, base_gen)
         elif jumped:
+            log.warning("gen jump%s for %s: %s > %s without a restart", " refused" if _w2_on() else " (only noted)", user["id"], gen, base_gen)
             if _w2_on():
-                log.warning("gen jump refused for %s: %s > %s without a restart", user["id"], gen, base_gen)
                 return 200, {"ok": 0, "score": cur[0], "gen": base_gen}
-            log.warning("gen jump (only noted) for %s: %s > %s without a restart", user["id"], gen, base_gen)
         if cur and gen == cur_gen and (cur[0] > score or (cur[0] == score and cur[1] > ts)):
             return 200, {"ok": 0, "score": cur[0]}
         bad = _save_impossible(data)
