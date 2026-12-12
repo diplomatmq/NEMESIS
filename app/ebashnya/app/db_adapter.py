@@ -13,6 +13,28 @@ from contextlib import contextmanager
 
 log = logging.getLogger("emberspire.db")
 
+
+class _ThreadConnection:
+    """A PostgreSQL connection that closes itself when its thread ends.
+
+    psycopg2 connections and their cursors refer to each other, so a connection left behind in a
+    finished thread's threading.local is only reclaimed by the cyclic garbage collector. Under load
+    that collector cannot keep up, connections pile up, and PostgreSQL answers new ones with
+    «FATAL: sorry, too many clients already». Keeping the connection inside this tiny wrapper (which
+    has no reference cycles) makes the close run the moment the thread's local data is dropped.
+    """
+    __slots__ = ("conn",)
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __del__(self):
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+
+
 class PostgreSQLAdapter:
     """
     Adapter that provides SQLite-like interface for PostgreSQL.
@@ -32,11 +54,14 @@ class PostgreSQLAdapter:
         log.info(f"PostgreSQL adapter initialized: {self.connection_params['host']}:{self.connection_params['port']}/{self.connection_params['database']}")
     
     def _get_connection(self):
-        """Get or create thread-local connection."""
-        if not hasattr(self._local, 'conn') or self._local.conn.closed:
-            self._local.conn = psycopg2.connect(**self.connection_params)
-            self._local.conn.autocommit = False  # Manual transaction control
-        return self._local.conn
+        """Get or create the connection of this thread (kept until the thread dies)."""
+        holder = getattr(self._local, 'holder', None)
+        if holder is None or holder.conn.closed:
+            conn = psycopg2.connect(**self.connection_params)
+            conn.autocommit = False  # Manual transaction control
+            holder = _ThreadConnection(conn)   # closes the connection the moment the thread ends
+            self._local.holder = holder
+        return holder.conn
     
     def _prefix_table(self, query):
         """Add 'app_' prefix to table names in CREATE/INSERT/UPDATE/DELETE/SELECT statements."""
@@ -392,9 +417,14 @@ class PostgreSQLAdapter:
         conn.rollback()
     
     def close(self):
-        """Close the connection."""
-        if hasattr(self._local, 'conn') and not self._local.conn.closed:
-            self._local.conn.close()
+        """Close this thread's connection (it is reopened on the next query)."""
+        holder = getattr(self._local, 'holder', None)
+        if holder is not None:
+            self._local.holder = None
+            try:
+                holder.conn.close()
+            except Exception:
+                pass
 
 
 class PostgreSQLCursor:
