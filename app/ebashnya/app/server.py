@@ -4100,11 +4100,18 @@ def _q_progress(uid):
     except Exception:
         wb = 0
     ek, bk = today("ekills"), today("bkills")
+    # v394: the massacres of the server (made by admins, joined through /mb/join) are not counted by the game itself — only its
+    # local test massacre added to st.mb — so «Сыграть в бойне» never counted. Every massacre he was in that started today counts.
+    try:
+        mb_srv = db.execute("""SELECT COUNT(*) FROM mb_players p JOIN mb_games g ON g.id=p.gid
+                               WHERE p.uid=? AND g.status IN ('running', 'done') AND g.start_at>=?""", (uid, t0)).fetchone()[0] or 0
+    except Exception:
+        mb_srv = 0
     return {"d_login": 1, "d_win10": won_today, "d_win30": won_today, "d_win50": won_today, "d_duel": duels_today, "d_duel3": duels_today,
             "d_duelw": dw_today, "d_kill100": today("kills"), "d_kill300": today("kills"), "d_gold": today("goldTotal"),
             "d_elite3": ek, "d_elite5": ek, "d_boss1": bk, "d_boss2": bk, "d_share": hits, "a_channel": chan,
             "d_group": group, "d_wboss": wb, "d_fuse2": today("fuse"), "d_upg3": today("upg"), "d_items15": today("items"),
-            "d_wheel": today("wheel"), "d_mb": today("mb"),
+            "d_wheel": today("wheel"), "d_mb": max(today("mb"), mb_srv),
             "a_invite1": invites, "a_invite3": invites, "a_skip1": bought, "d_skip10": bought_today, "a_skip100": bought, "a_duel10": dw}
 
 def _q_list(uid):
