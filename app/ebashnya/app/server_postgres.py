@@ -68,6 +68,22 @@ if __name__ == "__main__":
     if not BOT_TOKEN:
         raise SystemExit("BOT_TOKEN is not set (see emberspire.env.example)")
 
+    if USE_POSTGRES:
+        # v390: every request ends its own database transaction (see db_adapter.end_request) — no worker thread keeps its
+        # connection «idle in transaction» between requests.
+        def _ends_tx(f):
+            def w(self):
+                try:
+                    return f(self)
+                finally:
+                    try:
+                        db.end_request()
+                    except Exception:
+                        pass
+            return w
+        Handler.do_GET = _ends_tx(Handler.do_GET)
+        Handler.do_POST = _ends_tx(Handler.do_POST)
+
     if os.environ.get("EMBER_NO_BOT") == "1":
         # With EMBER_NO_BOT the TypeScript bot does the polling, so bot_loop (which learns the @username
         # via getMe) never runs here. Without the username app_link() builds https://t.me//eBashnya?startapp=…
@@ -127,9 +143,63 @@ if __name__ == "__main__":
     class _Server(ThreadingHTTPServer):
         request_queue_size = 256
         daemon_threads = True
+        # v389: a socket goes to a worker only once its request has started to arrive. Until then it waits in one selector thread
+        # (up to WAIT_S seconds, then it is closed). Before, every accepted socket took a worker at once, so phones that connected
+        # and went silent held all 40 workers while new sockets queued up until the 1024 file descriptors ran out and the app stopped
+        # answering. Past MAX_PENDING waiting sockets the server answers 503 at once instead of queueing more.
+        MAX_PENDING, WAIT_S = 3000, 15
         def __init__(self, addr, handler):
-            self._pool = ThreadPoolExecutor(max_workers=40, thread_name_prefix="http")
+            import selectors
+            self._pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="http")
+            self._pending, self._plock = 0, threading.Lock()
+            self._sel, self._slock, self._new = selectors.DefaultSelector(), threading.Lock(), []
             super().__init__(addr, handler)
+            threading.Thread(target=self._waiter, daemon=True, name="http-wait").start()
+        def _done(self):
+            with self._plock:
+                self._pending -= 1
+        def _waiter(self):
+            import selectors
+            while True:
+                try:
+                    with self._slock:
+                        new, self._new = self._new, []
+                    for sock, addr, t in new:
+                        try:
+                            self._sel.register(sock, selectors.EVENT_READ, (addr, t))
+                        except Exception:
+                            self.shutdown_request(sock); self._done()
+                    ev = self._sel.select(timeout=0.2) if self._sel.get_map() else (time.sleep(0.05) or [])
+                    for key, _m in ev:
+                        sock, (addr, t) = key.fileobj, key.data
+                        self._sel.unregister(sock)
+                        def run(sock=sock, addr=addr):
+                            try:
+                                self.process_request_thread(sock, addr)
+                            finally:
+                                self._done()
+                        self._pool.submit(run)
+                    now = time.time()
+                    for key in list(self._sel.get_map().values()):
+                        if now - key.data[1] > self.WAIT_S:
+                            self._sel.unregister(key.fileobj)
+                            self.shutdown_request(key.fileobj)
+                            self._done()
+                except Exception as e:
+                    log.warning("http waiter: %s", e)
+                    time.sleep(0.1)
         def process_request(self, request, client_address):
-            self._pool.submit(self.process_request_thread, request, client_address)
+            with self._plock:
+                busy = self._pending >= self.MAX_PENDING
+                if not busy:
+                    self._pending += 1
+            if busy:
+                try:
+                    request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                except Exception:
+                    pass
+                self.shutdown_request(request)
+                return
+            with self._slock:
+                self._new.append((request, client_address, time.time()))
     _Server(("0.0.0.0", PORT), Handler).serve_forever()

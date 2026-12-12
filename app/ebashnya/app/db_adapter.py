@@ -7,6 +7,7 @@ This allows the mini app to share the same database as the main bot without conf
 import os
 import psycopg2
 import psycopg2.extras
+import psycopg2.extensions
 import threading
 import logging
 from contextlib import contextmanager
@@ -50,6 +51,9 @@ class PostgreSQLAdapter:
             'database': os.environ.get('DB_NAME', 'nemesis_game'),
             'user': os.environ.get('DB_USER', 'postgres'),
             'password': os.environ.get('DB_PASSWORD', ''),
+            # v390: no statement waits for a row lock forever, no query runs for minutes, and a connection left «idle in
+            # transaction» is ended by PostgreSQL itself after 10 minutes — a stuck transaction can no longer freeze the game.
+            'options': os.environ.get('DB_PG_OPTIONS', '-c lock_timeout=15000 -c statement_timeout=60000 -c idle_in_transaction_session_timeout=600000'),
         }
         self._local = threading.local()
         self._lock = threading.Lock()
@@ -420,6 +424,31 @@ class PostgreSQLAdapter:
         """SQLite row_factory compatibility (ignored)."""
         pass
     
+    def end_request(self):
+        """v390: called after every HTTP request on this thread. A plain SELECT opens a transaction (autocommit is off) and nothing
+        ended it, so pooled worker threads kept their connections «idle in transaction» — holding snapshots and, after a forgotten
+        write, row locks that made other requests wait. Whatever the request left open is committed here (or rolled back if it failed)."""
+        holder = getattr(self._local, 'holder', None)
+        if holder is None or holder.conn.closed:
+            return
+        conn = holder.conn
+        try:
+            st = conn.info.transaction_status
+        except Exception:
+            return
+        if st == psycopg2.extensions.TRANSACTION_STATUS_IDLE:
+            return
+        try:
+            if st == psycopg2.extensions.TRANSACTION_STATUS_INERROR:
+                conn.rollback()
+            else:
+                conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+
     def commit(self):
         """Commit the current transaction."""
         conn = self._get_connection()

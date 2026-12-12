@@ -96,6 +96,23 @@ log = logging.getLogger("emberspire")
 
 # ---------------------------------------------------------------- storage
 db_lock = threading.Lock()
+
+def tx_end():
+    """v391: end this thread's open database transaction (PostgreSQL adapter only; SQLite shares one connection, nothing to do)."""
+    f = getattr(db, "end_request", None)
+    if f:
+        try:
+            f()
+        except Exception:
+            pass
+try:   # v389: the container's soft limit of 1024 open files is far too low for a busy server; take what the hard limit allows
+    import resource
+    _sl, _hl = resource.getrlimit(resource.RLIMIT_NOFILE)
+    _want = 65536 if _hl == resource.RLIM_INFINITY else min(_hl, 65536)
+    if _sl != resource.RLIM_INFINITY and _sl < _want:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (_want, _hl))
+except Exception:
+    pass
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
 # v232: WAL — a commit no longer waits for the disk (fsync only at checkpoints), readers don't block the writer
 try:
@@ -2406,6 +2423,7 @@ def rest_set(user, body):
 
 def reminder_loop():
     while True:
+        tx_end()     # v391: the last round's reads must not leave this thread's connection «idle in transaction»
         time.sleep(15)
         now = time.time()
         try:
@@ -2953,6 +2971,7 @@ def ac_digest():
 
 def ac_digest_loop():
     while True:
+        tx_end()     # v391: the last round's reads must not leave this thread's connection «idle in transaction»
         try:
             lt = time.gmtime(time.time() + AC_TZ * 3600)
             day = time.strftime("%Y-%m-%d", lt)
@@ -2967,10 +2986,12 @@ def ac_digest_loop():
                     ac_digest()
         except Exception as e:
             log.warning("ac digest: %s", e)
+        tx_end()     # v392: close the round's reads before the long sleep
         time.sleep(60)
 
 def ac_loop():
     while True:
+        tx_end()     # v391: the last round's reads must not leave this thread's connection «idle in transaction»
         due, uid = ac_queue.get()
         wait = due - time.time()
         if wait > 0:
@@ -4193,6 +4214,7 @@ def chan_loop():
     """The 5 minutes are up: look again; still subscribed — the quest is done and the bot says the reward waits,
     unsubscribed — the wait is dropped and the bot says so."""
     while True:
+        tx_end()     # v391: the last round's reads must not leave this thread's connection «idle in transaction»
         time.sleep(20)
         try:
             with db_lock:
@@ -4925,6 +4947,7 @@ def wb_tick():
 
 def wb_loop():
     while True:
+        tx_end()     # v391: the last round's reads must not leave this thread's connection «idle in transaction»
         time.sleep(3)
         try:
             wb_tick()
@@ -5108,7 +5131,8 @@ def wb_claim(user, body):
 # best floors. Every new clan is sent to the owners in the bot with its founder and a «Удалить» button (callback wp:cl:<id> —
 # the «wp:» prefix is already relayed to this bot by the main TypeScript bot); «/статистика кланы» lists them all, and the
 # game's admin panel has the same list.
-CLAN_COST, CLAN_LV, CLAN_MAX = 20000, 20, 30
+CLAN_COST, CLAN_LV, CLAN_MAX = 20000, 20, 60      # v386: 60 members (was 30)
+CLAN_MAX_BIG, CLAN_EXPAND_COST = 100, 10           # v386: the leader widens his clan to 100 for 10 ★, once (kv «clcap:<clan id>»)
 # v289: clan levels 1–5 by tower bosses the members beat on the way up (not farming); what each level gives every member.
 CLAN_XP = [0, 300, 1500, 5000, 15000]     # v290: clan experience for levels 1..5 (a tower boss gives floor/50)
 CLAN_NEED = [1, 5, 10, 15, 20]            # v290: and at least this many members
@@ -5159,6 +5183,11 @@ def clan_perk_of(uid):
     lv = clan_level(r[0], _clan_sum(cid)[0])
     return dict(CLAN_PERK[lv], lv=lv)
 
+def _clan_cap(cid):
+    """Caller holds db_lock. How many members this clan may have."""
+    r = db.execute("SELECT v FROM kv WHERE k=?", (f"clcap:{cid}",)).fetchone()
+    return as_int(r[0], CLAN_MAX, CLAN_MAX_BIG) if r else CLAN_MAX
+
 def _clan_sum(cid):
     """Members and rating (sum of their best floors)."""
     r = db.execute("""SELECT COUNT(*), COALESCE(SUM(p.room), 0) FROM clan_members m LEFT JOIN players p ON p.id=m.uid
@@ -5168,7 +5197,9 @@ def _clan_sum(cid):
 def _clan_brief(c):
     n, rating = _clan_sum(c["id"])
     lv = clan_level(c.get("xp"), n)
-    return {"id": c["id"], "name": c["name"], "emblem": c["emblem"], "n": n, "max": CLAN_MAX, "rating": rating, "lv": lv,
+    cap = _clan_cap(c["id"])
+    return {"id": c["id"], "name": c["name"], "emblem": c["emblem"], "n": n, "max": cap, "big": 1 if cap >= CLAN_MAX_BIG else 0,
+            "rating": rating, "lv": lv,
             "xp": c.get("xp") or 0, "next": CLAN_XP[lv] if lv < len(CLAN_XP) else None,
             "need": CLAN_NEED[lv] if lv < len(CLAN_NEED) else None}
 
@@ -5196,7 +5227,7 @@ def _clan_top(limit=20):
     rows = db.execute("""SELECT c.id, c.name, c.emblem, c.xp, COUNT(m.uid), COALESCE(SUM(p.room), 0) AS r FROM clans c
                          LEFT JOIN clan_members m ON m.clan=c.id LEFT JOIN players p ON p.id=m.uid
                          GROUP BY c.id, c.name, c.emblem, c.xp ORDER BY r DESC LIMIT ?""", (limit,)).fetchall()
-    return [{"id": a, "name": b, "emblem": e, "n": int(n or 0), "max": CLAN_MAX, "rating": int(r or 0), "lv": clan_level(x, n)}
+    return [{"id": a, "name": b, "emblem": e, "n": int(n or 0), "max": _clan_cap(a), "rating": int(r or 0), "lv": clan_level(x, n)}
             for a, b, e, x, n, r in rows]
 
 def clan_state(user):
@@ -5205,7 +5236,7 @@ def clan_state(user):
         cid = _clan_of(uid)
         c = _clan_row(cid) if cid else None
         v = {"ok": True, "clan": _clan_full(c, uid) if c else None, "top": _clan_top(), "cost": CLAN_COST, "lv": CLAN_LV,
-             "max": CLAN_MAX, "emblems": CLAN_EMB, "perks": CLAN_PERK, "xps": CLAN_XP, "needs": CLAN_NEED,
+             "max": CLAN_MAX, "max_big": CLAN_MAX_BIG, "expand_cost": CLAN_EXPAND_COST, "emblems": CLAN_EMB, "perks": CLAN_PERK, "xps": CLAN_XP, "needs": CLAN_NEED,
              "apps": [r[0] for r in db.execute("SELECT clan FROM clan_apps WHERE uid=?", (uid,))]}
         if c:
             top_ids = [x["id"] for x in v["top"]]
@@ -5298,7 +5329,7 @@ def clan_join(user, body):
             return 200, {"ok": False, "reason": "inclan"}
         if is_flagged(uid):
             return 200, {"ok": False, "reason": "review"}
-        if _clan_sum(cid)[0] >= CLAN_MAX:
+        if _clan_sum(cid)[0] >= _clan_cap(cid):
             return 200, {"ok": False, "reason": "full"}
         if db.execute("SELECT 1 FROM kv WHERE k=?", (f"clkick:{cid}:{uid}",)).fetchone():
             return 200, {"ok": False, "reason": "kicked"}
@@ -5312,6 +5343,28 @@ def clan_join(user, body):
         db.commit()
     _tell(c["leader"], f"{c['emblem']} <b>Заявка в клан</b>\n\n{_E(display_name(user))} просится в «{_E(c['name'])}».\n\nОткрой клан, чтобы принять или отказать.", ("Открыть клан", "clan"))
     return 200, {"ok": True, "applied": True}
+
+def clan_expand(user, body):
+    """v386: the leader widens the clan from CLAN_MAX to CLAN_MAX_BIG members for CLAN_EXPAND_COST stars, once."""
+    uid = user["id"]
+    with db_lock:
+        cid = _clan_of(uid)
+        c = _clan_row(cid) if cid else None
+        if not c or c["leader"] != uid:
+            return 200, {"ok": False, "reason": "notleader"}
+        if _clan_cap(cid) >= CLAN_MAX_BIG:
+            return 200, {"ok": False, "reason": "already"}
+        bal = (db.execute("SELECT stars FROM players WHERE id=?", (uid,)).fetchone() or (0,))[0] or 0
+        if bal < CLAN_EXPAND_COST:
+            return 200, dict(_stars_state(uid), ok=False, reason="balance", need=CLAN_EXPAND_COST)
+        db.execute("UPDATE players SET stars=stars-? WHERE id=?", (CLAN_EXPAND_COST, uid))
+        db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, -CLAN_EXPAND_COST, "clan-expand", CLAN_MAX_BIG, time.time()))
+        _kv_set(f"clcap:{cid}", str(CLAN_MAX_BIG))
+        db.commit()
+        v = _clan_full(c, uid)
+        st = _stars_state(uid)
+    log.info("clan %s widened to %s by %s", cid, CLAN_MAX_BIG, uid)
+    return 200, dict(st, ok=True, clan=v)
 
 def clan_unapply(user, body):
     with db_lock:
@@ -5336,7 +5389,7 @@ def clan_decide(user, body):
         if ok:
             if _clan_of(who):
                 why = "inclan"
-            elif _clan_sum(cid)[0] >= CLAN_MAX:
+            elif _clan_sum(cid)[0] >= _clan_cap(cid):
                 why = "full"
             else:
                 db.execute("INSERT OR REPLACE INTO clan_members(uid, clan, joined) VALUES(?,?,?)", (who, cid, time.time()))
@@ -7462,6 +7515,7 @@ def mb_finish(g):
 
 def mb_loop():
     while True:
+        tx_end()     # v391: the last round's reads must not leave this thread's connection «idle in transaction»
         time.sleep(1)
         try:
             now = time.time()
@@ -7511,6 +7565,10 @@ def _json_default(o):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # v389: a client that opens a connection and then goes silent (a phone that lost its network, a half-sent request) used to hold
+    # its worker and its file descriptor forever; with a fixed worker pool they piled up to the 1024-descriptor limit and the app
+    # stopped answering. Every socket read now gives up after this many seconds.
+    timeout = 30
     server_version = "Emberspire"
 
     # v385 SECURITY: one place adds the browser-side protections to every answer (pages, JSON, pictures, media).
@@ -7881,6 +7939,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/clan/create": lambda: clan_create(u, body),
             "/api/clan/join": lambda: clan_join(u, body),
             "/api/clan/unapply": lambda: clan_unapply(u, body),
+            "/api/clan/expand": lambda: clan_expand(u, body),
             "/api/clan/decide": lambda: clan_decide(u, body),
             "/api/clan/daily": lambda: clan_daily(u, body),
             "/api/clan/leave": lambda: clan_leave(u, body),
@@ -8918,6 +8977,7 @@ def bot_loop():
 def events_loop():
     """Events that ran out of time get their closing post."""
     while True:
+        tx_end()     # v391: the last round's reads must not leave this thread's connection «idle in transaction»
         time.sleep(60)
         try:
             with db_lock:
@@ -8930,6 +8990,7 @@ def events_loop():
 
 def housekeeping_loop():
     while True:
+        tx_end()     # v391: the last round's reads must not leave this thread's connection «idle in transaction»
         try:
             cards_cleanup()
             old = week_id() - 4
@@ -8943,6 +9004,7 @@ def housekeeping_loop():
                 db.commit()
         except Exception as e:
             log.warning("housekeeping: %s", e)
+        tx_end()     # v392: close the round's reads before the long sleep
         time.sleep(6 * 3600)
 
 if __name__ == "__main__":

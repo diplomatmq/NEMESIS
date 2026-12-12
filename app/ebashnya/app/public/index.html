@@ -14,7 +14,12 @@
      stays in the WebView history and ends up in screenshots. Cleared on both paths: the SDK's and this bridge's. */
   function clearHash(){ try { if ((location.hash || '').indexOf('tgWebAppData') >= 0) history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
   if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) { clearHash(); return; }
-  var h = {}; try { (location.hash || '').slice(1).split('&').forEach(function(p){ var i = p.indexOf('='); if (i > 0) h[decodeURIComponent(p.slice(0, i))] = decodeURIComponent(p.slice(i + 1)); }); } catch (e) {}
+  /* v389: the address loses the sign-in data once read (above), so a reload of the page (a refused save, a wipe, the gate) used to
+     open «Башня открывается только в Telegram» when Telegram's own SDK had not loaded. Like that SDK, the bridge keeps the data
+     for this tab in sessionStorage and takes it back from there when the address no longer has it. */
+  var raw = location.hash || '';
+  try { if (raw.indexOf('tgWebAppData') >= 0) sessionStorage.setItem('ember.tgHash', raw); else raw = sessionStorage.getItem('ember.tgHash') || ''; } catch (e) {}
+  var h = {}; try { raw.slice(1).split('&').forEach(function(p){ var i = p.indexOf('='); if (i > 0) h[decodeURIComponent(p.slice(0, i))] = decodeURIComponent(p.slice(i + 1)); }); } catch (e) {}
   if (!h.tgWebAppData) return;
   clearHash();
   var data = h.tgWebAppData, unsafe = {};
@@ -2910,14 +2915,39 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
   const DUEL_T=60,DUEL_BIG=1e12,DUEL_HP=4,DUEL_ALLY=0.45,DUEL_SERV_R=90,DUEL_SERV_NEAR=20,DUEL_SERV_K=5; // heroes hit far harder than monsters of their floor: more health makes skills and cooldowns matter
   /* classes are balanced for the tower, not for each other: a duel-only damage factor evens the matchups */
   // v225: retuned for the five classes after the hit cap and the blow through servants (equal-gear sims, all pairs: 40–58% each)
-  const DUEL_K={knight:0.65,mage:1.49,necro:1.51,gladiator:1.32,samurai:1.39,shaman:11.5,executioner:1.07,fairy:2.43,pistoleer:1.44,candle:2,gunner:1.7,assassin:0.6};
+  /* v386: the executioner a little weaker in duels (DUEL_K 1.07→0.95, its level bend 0.1→−0.05): equal level ≈ 50% wins from 30 to 600 (was 52–66%) */
+  const DUEL_K={knight:0.65,mage:1.49,necro:1.51,gladiator:1.32,samurai:1.39,shaman:11.5,executioner:0.95,fairy:2.43,pistoleer:1.44,candle:2,gunner:1.7,assassin:0.6};
   /* v338: one number per class could not even the duels out at every level (necromancer 15% at 60 and 83% at 300, shaman the other way round):
      the class's factor bends with the hero's level, DUEL_K·(level/150)^DUEL_KE */
-  const DUEL_KE={knight:-0.18,mage:0.01,necro:-0.37,gladiator:-0.13,samurai:0.01,shaman:1.06,executioner:0.1,fairy:-0.24,pistoleer:-0.2,candle:0.14};
-  function duelK(h){return (DUEL_K[h.cls]||1)*(h.lvl?Math.pow(Math.max(60,Math.min(1000,h.lvl))/150,DUEL_KE[h.cls]||0):1);}
+  const DUEL_KE={knight:-0.18,mage:0.01,necro:-0.37,gladiator:-0.13,samurai:0.01,shaman:1.06,executioner:-0.05,fairy:-0.24,pistoleer:-0.2,candle:0.14};
+  /* v388: duels used to end in ~2 s from floor 150 on (damage outgrows health; every blow hit the 28% cap), so speed of the first
+     blow decided, and the shaman never planted a totem. Now duel health grows with level the same for every class (×4 up to 75, ×14
+     from 450: a fight lasts ~10 s at any level), and the class factor is a measured table: at one level, bare or in the same gear,
+     every class wins about half its duels against the others. Gear and skills decide the rest. Old classes keep their old formula. */
+  const lgI=(T,lv)=>{lv=Math.max(1,lv||1);if(lv<=T[0][0])return T[0][1];if(lv>=T[T.length-1][0])return T[T.length-1][1];for(let i=1;i<T.length;i++)if(lv<=T[i][0]){const a=T[i-1],b=T[i],k=(Math.log(lv)-Math.log(a[0]))/(Math.log(b[0])-Math.log(a[0]));return a[1]+(b[1]-a[1])*k;}return T[T.length-1][1];};
+  const DUEL_HPT=[[75,4],[100,4.8],[150,7.6],[220,9.8],[300,12.9],[450,14]];
+  function duelHpK(lv){return lgI(DUEL_HPT,lv);}
+  /* v388: the class factor by level AND by how much gear lifts the hero (gR = his strength / his own strength bare): rows
+     [level, [[gR, factor], …]] measured bare, in white and in epic gear of the floor — so classes are even bare and stay even when
+     dressed alike; better gear than the rival's is what wins. Filled by the calibration (see claude/v388_duels.md). */
+  const DUEL_KG={shaman:[[20,[[1.0,1.67],[1.694,1.761],[3.065,1.9],[4.328,1.906]]],[50,[[1.0,1.56],[1.835,1.79],[3.425,1.973],[4.919,2.098]]],[100,[[1.0,1.083],[1.852,1.352],[3.376,1.845],[4.745,2.125]]],[200,[[1.0,1.061],[2.116,1.49],[3.986,1.793],[5.986,2.251]]],[400,[[1.0,1.024],[2.064,1.468],[4.003,1.839],[6.118,2.291]]],[800,[[1.0,0.994],[2.053,1.41],[4.064,1.866],[6.259,2.424]]],[1500,[[1.0,0.993],[2.046,1.392],[4.062,1.963],[6.272,2.433]]]],fairy:[[20,[[1.0,1.324],[1.678,1.251],[3.032,1.302],[4.274,1.41]]],[50,[[1.0,1.416],[1.824,1.44],[3.394,1.586],[4.86,1.591]]],[100,[[1.0,1.475],[1.832,1.582],[3.331,1.579],[4.677,1.556]]],[200,[[1.0,1.4],[2.1,1.519],[3.933,1.653],[5.904,1.743]]],[400,[[1.0,1.433],[2.051,1.524],[3.951,1.691],[6.034,1.771]]],[800,[[1.0,1.463],[2.039,1.552],[4.008,1.691],[6.168,1.79]]],[1500,[[1.0,1.462],[2.032,1.533],[4.006,1.71],[6.177,1.755]]]],pistoleer:[[20,[[1.0,1.132],[1.689,1.104],[3.101,1.03],[4.416,0.961]]],[50,[[1.0,1.097],[1.835,0.993],[3.458,0.929],[4.909,0.881]]],[100,[[1.0,1.037],[1.834,0.886],[3.372,0.821],[4.689,0.792]]],[200,[[1.0,1.087],[2.1,0.86],[3.976,0.793],[5.827,0.739]]],[400,[[1.0,1.108],[2.054,0.872],[3.978,0.799],[5.899,0.711]]],[800,[[1.0,1.128],[2.044,0.869],[4.025,0.79],[5.995,0.706]]],[1500,[[1.0,1.121],[2.036,0.876],[4.02,0.807],[5.999,0.706]]]],candle:[[20,[[1.0,0.539],[1.695,0.602],[3.071,0.627],[4.346,0.64]]],[50,[[1.0,0.56],[1.826,0.597],[3.42,0.609],[4.922,0.618]]],[100,[[1.0,0.781],[1.832,0.774],[3.36,0.827],[4.718,0.89]]],[200,[[1.0,0.791],[2.094,0.77],[3.959,0.806],[5.949,0.799]]],[400,[[1.0,0.778],[2.046,0.756],[3.98,0.77],[6.079,0.817]]],[800,[[1.0,0.757],[2.035,0.77],[4.04,0.762],[6.214,0.804]]],[1500,[[1.0,0.762],[2.027,0.774],[4.037,0.729],[6.225,0.8]]]],executioner:[[20,[[1.0,0.741],[1.69,0.683],[3.083,0.625],[4.372,0.605]]],[50,[[1.0,0.737],[1.826,0.654],[3.44,0.565],[4.948,0.55]]],[100,[[1.0,0.774],[1.831,0.682],[3.381,0.506],[4.748,0.429]]],[200,[[1.0,0.783],[2.097,0.668],[3.989,0.528],[5.982,0.432]]],[400,[[1.0,0.791],[2.051,0.679],[4.012,0.523],[6.11,0.424]]],[800,[[1.0,0.806],[2.04,0.683],[4.072,0.527],[6.238,0.406]]],[1500,[[1.0,0.807],[2.034,0.691],[4.07,0.506],[6.247,0.414]]]]};
+  function kgOf(h){return lg2(DUEL_KG[h.cls],h);}
+  function lg2(T,h){const lv=Math.max(1,h.lvl||1),g=Math.max(1,h.gR||1);
+    const row=R=>{if(g<=R[0][0])return Math.log(R[0][1]);if(g>=R[R.length-1][0])return Math.log(R[R.length-1][1]);for(let i=1;i<R.length;i++)if(g<=R[i][0]){const a=R[i-1],b=R[i],k=(Math.log(g)-Math.log(a[0]))/(Math.log(b[0])-Math.log(a[0]));return Math.log(a[1])+(Math.log(b[1])-Math.log(a[1]))*k;}return 0;};
+    if(lv<=T[0][0])return Math.exp(row(T[0][1]));if(lv>=T[T.length-1][0])return Math.exp(row(T[T.length-1][1]));
+    for(let i=1;i<T.length;i++)if(lv<=T[i][0]){const a=T[i-1],b=T[i],k=(Math.log(lv)-Math.log(a[0]))/(Math.log(b[0])-Math.log(a[0]));return Math.exp(row(a[1])+(row(b[1])-row(a[1]))*k);}return 1;}
+  const DUEL_KT={shaman:[[20,1.963],[50,1.85],[100,1.51],[150,1.353],[220,1.413],[300,1.534],[450,1.521],[700,1.393],[1000,1.351],[1500,1.319]],fairy:[[20,1.389],[50,1.448],[100,1.554],[150,1.597],[220,1.552],[300,1.459],[450,1.457],[700,1.541],[1000,1.55],[1500,1.568]],pistoleer:[[20,1.041],[50,0.989],[100,0.966],[150,0.958],[220,0.917],[300,0.887],[450,0.892],[700,0.911],[1000,0.929],[1500,0.933]],candle:[[20,0.568],[50,0.623],[100,0.735],[150,0.783],[220,0.772],[300,0.774],[450,0.784],[700,0.783],[1000,0.782],[1500,0.808]],executioner:[[20,0.62],[50,0.606],[100,0.601],[150,0.617],[220,0.644],[300,0.651],[450,0.645],[700,0.654],[1000,0.657],[1500,0.642]]};
+  function duelK(h){if(DUEL_KG[h.cls])return kgOf(h);if(DUEL_KT[h.cls])return lgI(DUEL_KT[h.cls],h.lvl);return (DUEL_K[h.cls]||1)*(h.lvl?Math.pow(Math.max(60,Math.min(1000,h.lvl))/150,DUEL_KE[h.cls]||0):1);}
+  /* v387: «сила» compared across classes. duelK is the fight's own class factor; the power number also gets PWK, measured by
+     duels against a mixed pool of the other classes: [level, factor] — at those levels the class is as strong as the pool at its
+     reference level. Between points it is interpolated by log(level). So the same power means about the same strength whatever the
+     class; gear, level and skills still raise it. Old classes keep 1. */
+  const PWK={shaman:[[10,[[1,0.861],[1.697,0.834],[3.107,0.809],[4.392,0.808]]],[20,[[1,0.885],[1.694,0.861],[3.065,0.835],[4.328,0.834]]],[50,[[1,0.912],[1.835,0.849],[3.425,0.811],[4.919,0.788]]],[100,[[1,1.104],[1.852,0.978],[3.376,0.845],[4.745,0.792]]],[200,[[1,1.123],[2.116,0.942],[3.986,0.856],[5.986,0.772]]],[400,[[1,1.147],[2.064,0.954],[4.003,0.849],[6.118,0.766]]],[800,[[1,1.164],[2.053,0.973],[4.064,0.842],[6.259,0.745]]],[1500,[[1,1.165],[2.046,0.978],[4.062,0.824],[6.272,0.742]]],[2500,[[1,1.165],[2.042,0.979],[4.052,0.824],[6.258,0.742]]]],fairy:[[10,[[1,0.913],[1.697,0.937],[3.099,0.92],[4.374,0.896]]],[20,[[1,0.939],[1.679,0.967],[3.032,0.951],[4.274,0.926]]],[50,[[1,0.943],[1.824,0.938],[3.394,0.902],[4.86,0.9]]],[100,[[1,0.925],[1.832,0.898],[3.331,0.904],[4.677,0.908]]],[200,[[1,0.949],[2.099,0.912],[3.933,0.882],[5.904,0.857]]],[400,[[1,0.938],[2.051,0.91],[3.951,0.872],[6.034,0.848]]],[800,[[1,0.928],[2.039,0.902],[4.009,0.87],[6.167,0.843]]],[1500,[[1,0.929],[2.032,0.908],[4.006,0.867],[6.177,0.849]]],[2500,[[1,0.929],[2.028,0.908],[3.996,0.867],[6.162,0.849]]]],pistoleer:[[10,[[1,0.878],[1.699,0.893],[3.144,0.92],[4.48,0.94]]],[20,[[1,0.844],[1.69,0.854],[3.101,0.876],[4.416,0.896]]],[50,[[1,0.834],[1.835,0.874],[3.458,0.899],[4.909,0.929]]],[100,[[1,0.853],[1.834,0.921],[3.372,0.956],[4.689,0.978]]],[200,[[1,0.83],[2.1,0.933],[3.975,0.971],[5.827,1.021]]],[400,[[1,0.821],[2.054,0.924],[3.978,0.972],[5.899,1.044]]],[800,[[1,0.814],[2.044,0.925],[4.025,0.979],[5.995,1.053]]],[1500,[[1,0.816],[2.037,0.921],[4.02,0.971],[5.999,1.053]]],[2500,[[1,0.816],[2.033,0.921],[4.009,0.97],[5.984,1.053]]]],candle:[[10,[[1,1.33],[1.705,1.269],[3.131,1.242],[4.434,1.231]]],[20,[[1,1.327],[1.695,1.256],[3.071,1.234],[4.346,1.222]]],[50,[[1,1.299],[1.826,1.26],[3.42,1.247],[4.922,1.234]]],[100,[[1,1.1],[1.832,1.105],[3.36,1.067],[4.717,1.036]]],[200,[[1,1.094],[2.094,1.112],[3.959,1.088],[5.95,1.085]]],[400,[[1,1.104],[2.046,1.123],[3.981,1.108],[6.079,1.075]]],[800,[[1,1.119],[2.035,1.114],[4.04,1.113],[6.214,1.082]]],[1500,[[1,1.115],[2.028,1.112],[4.038,1.133],[6.224,1.086]]],[2500,[[1,1.115],[2.024,1.112],[4.027,1.133],[6.209,1.086]]]],executioner:[[10,[[1,1.089],[1.714,1.13],[3.157,1.177],[4.48,1.193]]],[20,[[1,1.074],[1.69,1.121],[3.083,1.166],[4.372,1.182]]],[50,[[1,1.073],[1.826,1.141],[3.44,1.219],[4.948,1.231]]],[100,[[1,1.043],[1.831,1.12],[3.381,1.283],[4.748,1.373]]],[200,[[1,1.033],[2.097,1.122],[3.989,1.254],[5.982,1.365]]],[400,[[1,1.025],[2.051,1.11],[4.012,1.255],[6.11,1.372]]],[800,[[1,1.016],[2.04,1.106],[4.072,1.253],[6.238,1.398]]],[1500,[[1,1.015],[2.034,1.1],[4.07,1.272],[6.247,1.388]]],[2500,[[1,1.015],[2.03,1.099],[4.059,1.272],[6.232,1.388]]]]};   // v388: [level, [[gear ratio, factor], …]] — the same power for the same level and gear tier, whatever the class
+  function pwK(h){const T=PWK[h&&h.cls];return T?lg2(T,h):1;}
+  function powerK(h){return 1;}   // v388: the power number is class-neutral now — clan war weights take it as it is
   function duelSide(hs,opp,rng,y,oy){
-    hs=Object.assign({},hs,{hp:Math.round(hs.hp*DUEL_HP)});
-    const f=createFight(hs,1,'duel',rng,{raid:1,raidHp:1});f.raid=0;f.enemies=[];f.duel=1;f.hero.lvl=hs.lvl;
+    hs=Object.assign({},hs,{hp:Math.round(hs.hp*duelHpK(hs.lvl))});
+    const f=createFight(hs,1,'duel',rng,{raid:1,raidHp:1});f.raid=0;f.enemies=[];f.duel=1;f.hero.lvl=hs.lvl;f.hero.gR=hs.gR;
     f.hero.x=72;f.hero.y=y;f.hero.face=1;
     const e=newEnemy(f,{type:'rival',hp:DUEL_BIG,atk:0,def:opp.def,r:16,ev:0},72,oy,0.25); // v289: r 16 (was 8) — two fighters keep a body's width aparte.rival=1;e.mres=opp.mres||0;e.oppRange=(CLASSES[opp.cls]&&CLASSES[opp.cls].range)||0;
     return f;}
@@ -2983,10 +3013,14 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
     return {win:D.win,time:+D.t.toFixed(1),log:L2,hp:[D.F[0].hero.max,D.F[1].hero.max],left:[Math.round(Math.max(0,D.F[0].hero.hp)),Math.round(Math.max(0,D.F[1].hero.hp))]};
   }
   function duelPower(s){let n=0;for(const k in (s.sk||{}))n+=s.sk[k]||0;const crit=Math.min(60,s.crit||0)/100,dps=s.atk*s.aps*(1+crit*((s.cdmg||150)/100-1))*Math.min(1.6,1+0.03*n)*duelK(s);
-    return Math.round(Math.sqrt(dps*s.hp*(1+(s.def||0)/((s.def||0)+s.atk+1)))/3);}
+    return Math.round(pwK(s)*Math.sqrt(dps*s.hp*(1+(s.def||0)/((s.def||0)+s.atk+1)))/3);}
   function duelHero(save){ // the hero exactly as the save has it dressed and trained
     const items=(save.inv||[]).filter(it=>save.eq&&save.eq[it.slot]===it.uid);
-    const h=heroStats(save.level||1,items,save.skills||{},save.cls||'knight',save.path);h.lvl=save.level||1;return h;}   // v338: the level for duelK
+    const h=heroStats(save.level||1,items,save.skills||{},save.cls||'knight',save.path);h.lvl=save.level||1;
+    // v388: how much the gear lifts this hero over himself bare (same level, skills and path) — the class factor of duels depends on it
+    try{const b=heroStats(save.level||1,[],save.skills||{},save.cls||'knight',save.path);h.gR=Math.max(1,rawPow(h)/Math.max(1,rawPow(b)));}catch(e){h.gR=1;}
+    return h;}
+  function rawPow(s){const crit=Math.min(60,s.crit||0)/100;return Math.sqrt(Math.max(1,s.atk*s.aps*(1+crit*((s.cdmg||150)/100-1))*s.hp*(1+(s.def||0)/((s.def||0)+s.atk+1))));}   // v338: the level for duelK
   /* farming below your record pays less, and it starts right under the record: −2.5% of loot for every 1% of depth,
      down to 15% (10% below the record → 75%, 20% → 50%, 30% → 25%) */
   function farmQuality(room,rec){if(!rec||room>=rec)return 1;const g=(rec-room)/rec;return Math.round(Math.max(0.15,1-2.5*g)*100)/100;}
@@ -3205,7 +3239,7 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
   return {capFx,SIGS,farmQuality,raidTryDmg,mulberry32,clamp,RARITIES,BOSS_TABLE,SHOP_TABLE,SLOTS,SLOT_RU,STAT_ORDER,STAT_INFO,TEMPLATES,TMAP,ENEMIES,
     M_CAP,mUnc,mCap,CLASSES,CLASS_ORDER,CLASS_PICK,SKILLS,SKMAP,classSkills,skillPoints,skillSpent,makeItem,rollRarity,sellPrice,buyPrice,itemScore,itemPower,fmtStat,xpNeed,levelBase,heroStats,grantXp,
     MEL,KEL,CASTERS,CLASS_TRAIT,PCURVE,pcurve,FQ,normItem,pityK,statLimit,roomProps,roomLayout,fightProps,PATHS,PATH_LV,pathLv,pathOf,LATE_SK,LATE_LV,LATE_REQ,lateCap,lateOf,lateLvl,fxText,modVal,SETS,MODS,CLASS_ALL,dismantle,FORGE_TIERS,forgeCost,forgeItem,UP_MAX,upgradeCost,upgradeItem,downgradeItem,reforgeCost,reforgeItem,enchantCost,enchantItem,lockUnique,shopTable,fusePlan,fuseRoll,dropTable,isEliteFloor,BOSS_LUCK,ELITE_TABLE,
-    isBossRoom,bossTypeFor,roomMult,hasteOf,HASTE,roomSpawns,roomType,ROOM_TYPES,TYPE_ORDER,rateRoom,budgetFor,createFight,stepFight,rollRewards,RAID_BOSSES,raidRot,duelFight,duelStart,duelStep,duelK,grLevels,grFor,grWin,grLo,grHi,grEff,grIsBoss,grRoom,grType,grBoss,grStart,grStep,grFight,grRewards,mbKit,mbRoomsHero,mbRoomsRun,WB_LO,WB_HI,WB_MIN,WB_MAX,WB_AW,WB_AH,wbLevels,wbFor,wbType,wbStart,wbFight,wbRewards,grOff,GR_AW,GR_AH,GR_T,GR_ENR,GR_ENR2,GR_HP,duelHero,duelPower,DUEL_K,DUEL_HP,FLOOR_W,FLOOR_H,HERO_X,HERO_Y};
+    isBossRoom,bossTypeFor,roomMult,hasteOf,HASTE,roomSpawns,roomType,ROOM_TYPES,TYPE_ORDER,rateRoom,budgetFor,createFight,stepFight,rollRewards,RAID_BOSSES,raidRot,duelFight,duelStart,duelStep,duelK,pwK,powerK,grLevels,grFor,grWin,grLo,grHi,grEff,grIsBoss,grRoom,grType,grBoss,grStart,grStep,grFight,grRewards,mbKit,mbRoomsHero,mbRoomsRun,WB_LO,WB_HI,WB_MIN,WB_MAX,WB_AW,WB_AH,wbLevels,wbFor,wbType,wbStart,wbFight,wbRewards,grOff,GR_AW,GR_AH,GR_T,GR_ENR,GR_ENR2,GR_HP,duelHero,duelPower,DUEL_K,DUEL_HP,FLOOR_W,FLOOR_H,HERO_X,HERO_Y};
 })();
 </script>
 
@@ -3377,7 +3411,7 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   /* v288 clans */
   N.clanId=()=>{const sp=N.startParam();if(sp==='clan'||sp==='cladm'||sp==='cw')return sp;const m=/^cl_([A-Za-z0-9]{4,16})$/.exec(sp);return m?m[1]:null;};
   N.clan=()=>call('/clan');N.clanSearch=q=>call('/clan/search?q='+encodeURIComponent(q||''));N.clanGet=id=>call('/clan/get?id='+encodeURIComponent(id));
-  N.clanCreate=(name,emblem)=>call('/clan/create',{name,emblem});N.clanJoin=id=>call('/clan/join',{id});N.clanLeave=()=>call('/clan/leave',{});N.clanKick=uid=>call('/clan/kick',{uid});N.clanUnapply=id=>call('/clan/unapply',{id});N.clanDecide=(uid,ok)=>call('/clan/decide',{uid,ok:ok?1:0});N.clanDaily=()=>call('/clan/daily',{});
+  N.clanCreate=(name,emblem)=>call('/clan/create',{name,emblem});N.clanJoin=id=>call('/clan/join',{id});N.clanLeave=()=>call('/clan/leave',{});N.clanKick=uid=>call('/clan/kick',{uid});N.clanUnapply=id=>call('/clan/unapply',{id});N.clanExpand=()=>call('/clan/expand',{});N.clanDecide=(uid,ok)=>call('/clan/decide',{uid,ok:ok?1:0});N.clanDaily=()=>call('/clan/daily',{});
   N.cwTest=o=>call('/admin/cwtest',o);N.cwList=()=>call('/cw/list');N.cwGet=id=>call('/cw/get?id='+encodeURIComponent(id));N.cwChallenge=clan=>call('/cw/challenge',{clan});N.cwAnswer=(id,ok)=>call('/cw/answer',{id,ok:ok?1:0});N.cwClaim=id=>call('/cw/claim',{id});
   N.clanAdm=()=>call('/admin/clans');N.clanAdmDel=id=>call('/admin/clan/del',{id});
   N.stars=()=>tg?call('/stars'):Promise.resolve(null);
@@ -8670,7 +8704,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='385';
+const APP_VER='393';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -9676,13 +9710,26 @@ function autoToggle(){
   AUTO.on=!AUTO.on;AUTO.fails=0;
   // started while farming: climb on from the farmed floor (21, 22, …) instead of jumping back to the record
   AUTO.farm=AUTO.on&&SC.mode==='farm'&&SC.room&&SC.room.room<=S.maxCleared?SC.room.room:null;
+  autoMark();
   updAuto();toast(AUTO.on?`Автофарм включён${AUTO.farm?' с этажа '+AUTO.farm:''} · пропусков: ${STARS.skips}`:'Автофарм выключен',TICKET_ICON);
   if(AUTO.on){const day=new Date().toDateString();if(S.autoTip!==day){S.autoTip=day;persist();
     openModal(`<div class="sheet px px-gold"><div class="rw-title">Автофарм работает сам</div>
-      <p class="note">Можно свернуть приложение или перейти в другие вкладки — бои продолжатся. Когда вернёшься, герой догонит пропущенное время (до 3 часов).</p>
+      <p class="note">Можно свернуть или даже закрыть приложение — бои продолжатся. Когда откроешь игру снова, герой догонит пропущенное время (до 3 часов).</p>
       <p class="note">Пока идёт автофарм, нельзя надевать вещи, вкладывать очки навыков и улучшать снаряжение — выключи его, чтобы что-то поменять.</p>
       <button class="btn ember" data-act="close" data-focus>Понятно</button></div>`);}}}
-function autoStop(why){if(!AUTO.on)return;AUTO.on=false;AUTO.fails=0;AUTO.farm=null;updAuto();toast(why,null);try{EmberNet.haptic&&EmberNet.haptic('lose');}catch(e){}}
+function autoStop(why){if(!AUTO.on)return;AUTO.on=false;AUTO.fails=0;AUTO.farm=null;autoMark();updAuto();toast(why,null);try{EmberNet.haptic&&EmberNet.haptic('lose');}catch(e){}}
+/* v388: autofarm survives closing the app. While it runs, the save remembers it (S.autoRun: when it was last running and the
+   farmed floor); the next launch turns it back on once the title is gone and plays the missed time like a folded app (up to 3 h). */
+function autoMark(){if(!S)return;if(AUTO.on)S.autoRun={t:Date.now(),farm:AUTO.farm};else delete S.autoRun;persist();}
+setInterval(()=>{if(AUTO.on&&S)S.autoRun={t:Date.now(),farm:AUTO.farm};},5000);
+function autoResume(tries){tries=tries||0;const R=S&&S.autoRun;if(!R||AUTO.on)return;
+  if(!S.cls||titleOn||CLOUD.taken||CLOUD.bad){delete S.autoRun;persist();return;}
+  if(!STARS){if(tries<20)setTimeout(()=>autoResume(tries+1),1000);return;}
+  if(!autoOwned()){delete S.autoRun;persist();toast('Автофарм остановлен: пропуски закончились',null);return;}
+  const gap=Math.max(0,(Date.now()-(R.t||Date.now()))/1000);
+  AUTO.on=true;AUTO.fails=0;AUTO.farm=R.farm!=null&&R.farm<=S.maxCleared?R.farm:null;updAuto();
+  if(gap>=2)catchNote(Math.min(CATCH_MAX,gap));
+  toast(gap>=60?`Автофарм продолжается — догоняю ${Math.round(Math.min(CATCH_MAX,gap)/60)} мин`:'Автофарм продолжается',TICKET_ICON);}
 /* the fight result: a win resets the count, the second loss in a row ends the run */
 function autoAfter(res){if(!AUTO.on||(res.mode!=='progress'&&res.mode!=='farm'))return;
   if(res.win){AUTO.fails=0;if(res.mode==='farm'&&AUTO.farm!=null){AUTO.farm=res.room+1;if(AUTO.farm>S.maxCleared)AUTO.farm=null;}return;}
@@ -10309,11 +10356,11 @@ function renderHero(){
   <h2>Характеристики</h2>
   <div class="statgrid">
     ${row(UI.hp,'Здоровье',hs.hp)}${row(UI.atk,'Атака',hs.atk)}
-    ${row(UI.def,'Защита',hs.def)}${row(UI.crit,'Шанс крита',hs.crit+'%')}
-    ${row(UI.cdmg,'Крит. урон',hs.cdmg+'%')}${row(UI.spd,'Ударов в секунду',hs.aps.toFixed(2))}
-    ${row(UI.acc,'Точность',(hs.acc||0)+'%')}${row(UI.mres,'Сопр. магии',(hs.mres||0)+'%')}
-    ${row(UI.mask,'Уклонение',Math.min(40,Math.round(((hs.px&&hs.px.eva)||0)*10)/10)+'%')}${row(UI.ls,'Вампиризм',(hs.lsTot||0)+'%')}${row(UI.sres,'Сопр. оглушению',(hs.sres||0)+'%')}${cdrNow()?row(UI.spd,'Перезарядка умений','−'+cdrNow()+'%'):''}
-    ${hs.gold?row(UI.coin,'Добыча золота','+'+hs.gold+'%'):''}${hs.xpb?row(UI.xp,'Получение опыта','+'+hs.xpb+'%'):''}
+    ${row(UI.def,'Защита',hs.def)}${row(UI.crit,'Шанс крита',fpc(hs.crit)+'%')}
+    ${row(UI.cdmg,'Крит. урон',fpc(hs.cdmg)+'%')}${row(UI.spd,'Ударов в секунду',hs.aps.toFixed(2))}
+    ${row(UI.acc,'Точность',fpc(hs.acc)+'%')}${row(UI.mres,'Сопр. магии',fpc(hs.mres)+'%')}
+    ${row(UI.mask,'Уклонение',Math.min(40,Math.round(((hs.px&&hs.px.eva)||0)*10)/10)+'%')}${row(UI.ls,'Вампиризм',fpc(hs.lsTot)+'%')}${row(UI.sres,'Сопр. оглушению',fpc(hs.sres)+'%')}${cdrNow()?row(UI.spd,'Перезарядка умений','−'+cdrNow()+'%'):''}
+    ${hs.gold?row(UI.coin,'Добыча золота','+'+fpc(hs.gold)+'%'):''}${hs.xpb?row(UI.xp,'Получение опыта','+'+fpc(hs.xpb)+'%'):''}
   </div>
   <p class="note">Проценты из вещей, сетов, путей, Мастерства и черты класса складываются, но выше своего порога растут всё медленнее и не выше предела: крит 30→60%, уклонение 15→40% (в дуэлях не больше 30% и минус точность соперника), вампиризм 5→15%, перезарядка 15→40%, точность 20→40%, сопр. магии и оглушению 25→60%, отражение 8→25%. Крит. урон выше 220% растёт вдвое медленнее (до 330%). Снижения входящего урона от умений и путей (холод, жар, пламенное сердце, «Неудержимый») тоже складываются: полностью до 25%, не больше 50%.</p>
   <h2>Летопись</h2>
@@ -10660,7 +10707,7 @@ function showTitle(){
   $('tmenu').innerHTML=(C?'<button class="btn ember" data-act="t-continue">Продолжить</button>':'<button class="btn ember" data-act="t-new">Начать игру</button>')+
     '<div class="tsec">'+(C?'<button class="btn" data-act="t-new">Новая игра</button>':'')+'<button class="btn" data-act="t-how">Как играть</button><button class="btn" data-act="t-settings">Настройки</button></div>';
 }
-function hideTitle(){$('title').hidden=true;titleOn=false;for(const id of ['tvid','tvidbg']){const v=$(id);if(v)try{v.pause();}catch(e){}}requestAnimationFrame(resize);if(raidInvite&&S.cls){raidInvite=false;pathView='raid';setTab('path');setTimeout(raidInviteModal,300);}else if(grInvite&&S.cls){const id=grInvite;grInvite=null;pathView='raid';setTab('path');setTimeout(()=>grInviteOpen(id),300);}else if(clanInvite&&S.cls){const id=clanInvite;clanInvite=null;pathView='clan';setTab('path');setTimeout(()=>{if(id==='cladm')clanAdmin();else if(id!=='clan'&&id!=='cw')clanInviteOpen(id);},300);}else if(wbInvite&&S.cls){const id=wbInvite;wbInvite=null;pathView='raid';setTab('path');setTimeout(()=>{if(id!=='-')wbOpen(id);else wbRefresh();},300);}else if(duelInvite&&S.cls){const id=duelInvite;duelInvite=null;pathView='duel';setTab('path');setTimeout(()=>duelInviteModal(id),300);}else if(duelsOpen&&S.cls){duelsOpen=false;pathView='duel';setTab('path');}else if(friendsOpen&&S.cls){friendsOpen=false;pathView='me';setTab('path');}else if(S.cls&&!S.tourDone)setTimeout(()=>tourStart(),250);}
+function hideTitle(){$('title').hidden=true;titleOn=false;setTimeout(()=>{try{autoResume();}catch(e){}},1500);for(const id of ['tvid','tvidbg']){const v=$(id);if(v)try{v.pause();}catch(e){}}requestAnimationFrame(resize);if(raidInvite&&S.cls){raidInvite=false;pathView='raid';setTab('path');setTimeout(raidInviteModal,300);}else if(grInvite&&S.cls){const id=grInvite;grInvite=null;pathView='raid';setTab('path');setTimeout(()=>grInviteOpen(id),300);}else if(clanInvite&&S.cls){const id=clanInvite;clanInvite=null;pathView='clan';setTab('path');setTimeout(()=>{if(id==='cladm')clanAdmin();else if(id!=='clan'&&id!=='cw')clanInviteOpen(id);},300);}else if(wbInvite&&S.cls){const id=wbInvite;wbInvite=null;pathView='raid';setTab('path');setTimeout(()=>{if(id!=='-')wbOpen(id);else wbRefresh();},300);}else if(duelInvite&&S.cls){const id=duelInvite;duelInvite=null;pathView='duel';setTab('path');setTimeout(()=>duelInviteModal(id),300);}else if(duelsOpen&&S.cls){duelsOpen=false;pathView='duel';setTab('path');}else if(friendsOpen&&S.cls){friendsOpen=false;pathView='me';setTab('path');}else if(S.cls&&!S.tourDone)setTimeout(()=>tourStart(),250);}
 function resetProgress(){fight=null;const kept={musicOn:S&&S.musicOn,musicVol:S&&S.musicVol,sound:S&&S.sound,sfxVol:S&&S.sfxVol};S=newSave();S.gen=Date.now();for(const k in kept)if(kept[k]!==undefined)S[k]=kept[k];SFX.on=S.sound;persist();onGearChanged();farmRoom=1;SC.seq=[];busy=false;SC.fade=0;$('bossbar').hidden=true;$('clog').classList.remove('fighting');clogClear();
   enterRoom(1,'progress');SC.hero={x:HX,y:HY,state:'idle',face:1,hp:0,max:stats().hp,anim:0,hitT:0};renderActive();
   S.savedAt=Date.now();try{localStorage.setItem(SAVE_KEY,JSON.stringify(S));}catch(e){}cloudFlush();}
@@ -10895,7 +10942,9 @@ async function raidClaim(){raidRefresh();renderActive();}
 let DUELS=null,duelBusy=false,duelInvite=null,duelsOpen=false,friendsOpen=false;
 /* v300: «Мудрость» counts on every experience the hero gets (before: only in the tower) */
 function xpWis(x){const hs=stats();return hs.xpb?Math.round(x*(1+hs.xpb/100)):x;}
-function heroPower(s){return L.duelPower(s||stats());}
+function heroPower(){try{stats();return L.duelPower(L.duelHero(S));}catch(e){return L.duelPower(Object.assign({},stats(),{lvl:S.level}));}}   // v387: with the level, as the server counts it (the class factor bends with level)
+/* v387: a percent for the stats panel — at most one decimal (the experience bonus showed +23.26530612244898%) */
+const fpc=v=>{v=+v||0;return String(Math.round(v*10)/10).replace('.',',');};
 const clsRu=c=>L.CLASSES[c]?L.CLASSES[c].ru:(c||'Герой');
 const clsByRu=r=>Object.keys(L.CLASSES).find(k=>L.CLASSES[k].ru===r)||r;
 /* the server fights the cloud copy: make sure it is the hero as it is this second */
@@ -11209,6 +11258,7 @@ function clanSection(){
       <div class="clhead"><b class="clbig">${C.emblem}</b><div><b class="clname">${esc(C.name)}</b><small>ур. ${C.lv} · ${C.n}/${C.max} · рейтинг <b>${fmtN(C.rating)}</b>${C.place?` · ${C.place} место`:''}</small></div></div>
       ${C.daily?`<button class="btn gold" data-act="clan-daily">Забрать ${C.daily} ${plural(C.daily,'пропуск','пропуска','пропусков')} отдыха · сегодня</button>`:''}
       <div class="row"><button class="btn ember" data-act="clan-invite">Пригласить</button><button class="btn" data-act="clan-leave">${C.leader&&C.n===1?'Распустить':'Выйти'}</button></div>
+      ${C.leader&&!C.big&&CLAN.max_big?`<button class="btn gold" data-act="clan-expand">До ${CLAN.max_big} мест · ${CLAN.expand_cost} ★</button><p class="note" style="margin:4px 0 0">Сейчас в клане до ${C.max} участников. Глава может расширить его до ${CLAN.max_big} — один раз, навсегда.</p>`:''}
       ${apps}${cwBlock(C)}${clanLvBlock(C)}
       <b class="dhead">Топ клана <small>лучший этаж</small></b><ol class="lb">${mem}</ol>
       <b class="dhead">Рейтинг кланов <small>сумма этажей · нажми, чтобы открыть</small></b>${top?`<ol class="lb">${top}</ol>`:''}${adm}</div>`;}
@@ -11250,6 +11300,13 @@ function clanInviteShare(){const C=CLAN&&CLAN.clan;if(!C||!C.link)return;const t
   EmberNet.share(t,img,C.link,'clan',null).then(how=>{if(how==='copied')toast('Приглашение скопировано — вставь в любой чат',UI.win);});}
 async function clanDecide(uid,ok){let r=null;try{r=await EmberNet.clanDecide(uid,ok);}catch(e){}
   if(r&&r.reason)toast({inclan:'Игрок уже вступил в другой клан',full:'Клан полон',none:'Заявки уже нет'}[r.reason]||'Не вышло',null);else if(r&&r.ok)toast(ok?'Принят в клан':'Заявка отклонена',null);clanRefresh();}
+/* v386: the leader widens his clan (60 → 100 places) for stars, once */
+async function clanExpand(el){const cost=CLAN&&CLAN.expand_cost||10,big=CLAN&&CLAN.max_big||100;
+  if(el&&!el.dataset.sure){el.dataset.sure='1';el.textContent=`Точно? Спишется ${cost} ★`;setTimeout(()=>{if(el.isConnected){delete el.dataset.sure;el.textContent=`До ${big} мест · ${cost} ★`;}},4000);return;}
+  let r=null;try{r=await EmberNet.clanExpand();}catch(e){}
+  if(r&&r.ok){SFX.play('buff');toast(`Клан расширен: теперь до ${big} участников`,UI.check);try{starsRefresh();}catch(e){}}
+  else toast(r&&r.reason==='balance'?`Не хватает звёзд: нужно ${cost} ★`:r&&r.reason==='already'?'Клан уже расширен':r&&r.reason==='notleader'?'Расширить может только глава':'Сервер не ответил',null);
+  clanRefresh();}
 async function clanDaily(){let r=null;try{r=await EmberNet.clanDaily();}catch(e){}if(r&&r.ok){SFX.play('coin');toast(`Клан: +${r.skips} ${plural(r.skips,'пропуск','пропуска','пропусков')} отдыха`,TICKET_ICON);try{starsRefresh();}catch(e){}}else toast(r&&r.reason==='taken'?'Сегодня уже забрано':'Нечего забирать',null);clanRefresh();}
 /* v338 БИТВЫ КЛАНОВ: the leader challenges another clan from its card; the other leader accepts or declines here.
    The battle is the server's (every member of both clans in one big hall, each clan from its side); here it is shown and its prize taken. */
@@ -13254,7 +13311,7 @@ document.addEventListener('click',ev=>{
     case'clan-unapply':EmberNet.clanUnapply(el.dataset.id).then(()=>{closeModal();toast('Заявка отозвана',null);clanRefresh();}).catch(()=>{});break;
     case'clan-ok':clanDecide(+el.dataset.uid,1);break;
     case'clan-no':clanDecide(+el.dataset.uid,0);break;
-    case'clan-daily':clanDaily();break;
+    case'clan-daily':clanDaily();break;case'clan-expand':clanExpand(el);break;
     case'clan-invite':clanInviteShare();break;
     case'clan-leave':confirmAsk('Выйти из клана?','Выйти',async()=>{try{await EmberNet.clanLeave();}catch(e){}CLAN=null;clanRefresh();});break;
     case'clan-kick':confirmAsk(`Исключить ${esc(el.dataset.name)} из клана?`,'Исключить',async()=>{let r=null;try{r=await EmberNet.clanKick(+el.dataset.uid);}catch(e){}clanRefresh();});break;

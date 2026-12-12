@@ -306,7 +306,7 @@ function mbFair(q,L){const M=MBCore({mulberry32,CLASSES}),N=q.fighters.length;
    and gladiator sides won 62–64% and necromancer, mage, fairy, pistoleer, shaman ones 34–45% */
 const CW_K={knight:0.86,mage:1.43,necro:1.9,gladiator:0.71,samurai:0.63,shaman:1.51,executioner:0.71,fairy:1.4,pistoleer:1.27,candle:0.9};
 /* a player's weight: his hero's power (pw, the duel engine's) without the duel's own class factor, against the average of both clans */
-function mbCwWeights(fs,L){const adj=fs.map(f=>{const p=+f.pw;if(!(p>0))return 0;let k=1;try{k=L&&L.duelK?L.duelK({cls:f.cls,lvl:f.level|0||1}):1;}catch(e){}return p/Math.sqrt(Math.max(0.05,k));});
+function mbCwWeights(fs,L){const adj=fs.map(f=>{const p=+f.pw;if(!(p>0))return 0;let k=1;try{k=L&&L.powerK?L.powerK({cls:f.cls,lvl:f.level|0||1}):L&&L.duelK?L.duelK({cls:f.cls,lvl:f.level|0||1}):1;   /* v387: the power number carries powerK now */}catch(e){}return p/Math.sqrt(Math.max(0.05,k));});
   const ok=adj.filter(x=>x>0),avg=ok.length?ok.reduce((a,b)=>a+b,0)/ok.length:0;
   return fs.map((f,i)=>{const base=avg&&adj[i]>0?Math.max(0.45,Math.min(2.2,Math.sqrt(adj[i]/avg))):Math.max(0.3,Math.min(3,+f.w||1));return Math.round(base*(CW_K[f.cls]||1)*1000)/1000;});}
 function mbClanWar(q,L){const M=MBCore({mulberry32,CLASSES}),fs=q.fighters||[];const WS=mbCwWeights(fs,L);
