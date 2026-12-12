@@ -4,6 +4,10 @@ services:
   postgres:
     image: postgres:15-alpine
     container_name: nemesis_postgres
+    # The mini app serves requests on a bounded pool of reusable threads, but its background loops and
+    # the Telegram update relay still open extra connections. Raise the ceiling above the default 100 so
+    # a burst never hits "FATAL: sorry, too many clients already".
+    command: postgres -c max_connections=150
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env or .env.local}

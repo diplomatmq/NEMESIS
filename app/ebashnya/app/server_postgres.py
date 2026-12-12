@@ -114,9 +114,22 @@ if __name__ == "__main__":
     threading.Thread(target=ac_digest_loop, daemon=True).start()
     
     log.info("Emberspire on 0.0.0.0:%s, game folder %s", PORT, PUBLIC)
-    # Listen on 0.0.0.0 instead of 127.0.0.1 for Docker.
-    # Same tuning as server.py's own main block (v231): 256 waiting connections, daemon request threads.
+    # Listen on 0.0.0.0 instead of 127.0.0.1 for Docker, with 256 waiting connections (v231).
+    # Requests run on a *fixed pool* of reused threads instead of one fresh thread per request:
+    # ThreadingHTTPServer started a brand-new thread for every request, and each thread opened its own
+    # PostgreSQL connection (thread-local in db_adapter) that was only reclaimed by the garbage
+    # collector. Under a burst the connections piled up until PostgreSQL refused new ones
+    # ("FATAL: sorry, too many clients already"). A bounded pool keeps at most this many connections
+    # open, reuses them across requests, and lets extra requests wait for a free worker instead of
+    # crashing. Background loops and the update-relay threads add a few more; PostgreSQL's ceiling is
+    # raised to match in docker-compose.yml.
+    from concurrent.futures import ThreadPoolExecutor
     class _Server(ThreadingHTTPServer):
         request_queue_size = 256
         daemon_threads = True
+        def __init__(self, addr, handler):
+            self._pool = ThreadPoolExecutor(max_workers=40, thread_name_prefix="http")
+            super().__init__(addr, handler)
+        def process_request(self, request, client_address):
+            self._pool.submit(self.process_request_thread, request, client_address)
     _Server(("0.0.0.0", PORT), Handler).serve_forever()
