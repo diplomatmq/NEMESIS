@@ -294,7 +294,7 @@ html.tg-fs #app{padding-top:calc(6px + var(--fs-top,0px))}html.tg-fs .tinner{pad
 .wheelbig{width:min(100%,280px);height:auto;aspect-ratio:150/158;image-rendering:pixelated;align-self:center}
 .prz.rare{box-shadow:inset 0 0 0 2px #7a4a10}.prz.rare span{color:var(--r4)}
 .bossbar{position:absolute;left:14px;right:14px;top:10px;display:flex;flex-direction:column;gap:3px;pointer-events:none}
-.bossbar .bn{font-size:12px;letter-spacing:.14em;color:#ffb0b8;text-shadow:2px 2px 0 var(--line);text-align:center}
+.bossbar .bn{font-size:12px;letter-spacing:.14em;color:#ffb0b8;text-shadow:2px 2px 0 var(--line);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bossbar .bb{height:12px;background:var(--line);box-shadow:0 0 0 2px #3a1520;position:relative}
 .bossbar .bb i{position:absolute;inset:2px auto 2px 2px;background:#c62e40;box-shadow:inset 0 2px 0 #ff6b78}
 .bossbar .bb u{position:absolute;inset:2px auto 2px 2px;background:#f6e7c8;opacity:.8}
@@ -708,7 +708,7 @@ h2 small{font-size:11px;letter-spacing:.06em;color:var(--dim);text-transform:non
 .rbar{position:relative;height:14px;background:var(--line);box-shadow:inset 0 0 0 2px #3a1520;margin:4px 0}.rbar i{position:absolute;left:2px;top:2px;bottom:2px;background:#e8502a;box-shadow:inset 0 2px 0 #ffb04a;max-width:calc(100% - 4px)}
 .rbar span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:10px}
 .refsteps{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px}.refsteps span{display:flex;align-items:center;gap:3px}.refsteps img{width:12px;height:12px}
-.dvs{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:center;margin:8px 0}.dvsx{font-family:var(--f-num);color:#ff9a2e;font-size:18px}
+.dvs{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px;align-items:center;margin:8px 0}.dvsx{font-family:var(--f-num);color:#ff9a2e;font-size:18px}
 .grhud.many{gap:1px}.grhud.many .grh{min-width:96px;padding:0 4px 0 1px;transform-origin:left bottom}.grhud.many .grh img{width:12px;height:12px}.grhud.many em{font-size:9px}
 .grhud{position:absolute;left:6px;bottom:6px;z-index:6;display:flex;flex-direction:column;gap:3px;pointer-events:none}.grh{display:flex;align-items:center;gap:4px;background:rgba(12,9,18,.82);box-shadow:inset 0 0 0 1px var(--c);padding:2px 5px 2px 2px;min-width:112px}.grh b{width:14px;height:14px;display:grid;place-items:center;background:var(--c);color:#120e18;font-size:10px;font-family:var(--f-num)}.grh img{width:20px;height:20px;image-rendering:pixelated;object-fit:cover;object-position:top}.grh span{display:flex;flex-direction:column;gap:2px;flex:1}.grh em{font-style:normal;font-size:10px;line-height:1;color:var(--c);white-space:nowrap}.grh i{display:block;height:4px;background:#2a2336}.grh u{display:block;height:100%;background:var(--c);transition:width .15s}.grh.low u{background:#ff5a4a}.grh.dead{opacity:.45}.grh.dead em::after{content:' ✝'}
 .finfo{grid-column:1/-1;margin-top:4px;font-size:12px;color:var(--muted)}.finfo summary{cursor:pointer;color:var(--gold);font-size:12px}.finfo p{margin:6px 0 4px}.finfo b{color:var(--text)}.fdiff{display:flex;flex-wrap:wrap;gap:3px 10px}.fdiff span{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}.fdiff img{width:12px;height:12px;image-rendering:pixelated}.fdiff .fup b{color:#7be38a}.fodds{font-size:11px}.fmods{margin:2px 0 0;padding-left:16px}.fmods li{margin:1px 0}.fmods li.cur{color:var(--gold)}.fmods i{font-style:normal;color:var(--muted)}
@@ -722,10 +722,10 @@ h2 small{font-size:11px;letter-spacing:.06em;color:var(--dim);text-transform:non
 .clhead{display:flex;align-items:center;gap:10px;margin:2px 0 8px}.clbig{font-size:34px;line-height:1}.clname{display:block;font-size:16px}.clhead small{opacity:.8}.clemb{font-weight:400}.clembs{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin:4px 0 10px}.clemb-b{font-size:22px;padding:4px 0;background:rgba(255,255,255,.05);border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);cursor:pointer}.clemb-b.on{box-shadow:inset 0 0 0 2px #f4c95d;background:rgba(244,201,93,.15)}
 .wbq{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 6px}.wbm{background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,210,120,.35);padding:2px 6px;font-size:12px}.wbm small{opacity:.7}
 .grmembers{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin:8px 0}.grm{display:flex;flex-direction:column;align-items:center;gap:1px;text-align:center;padding:4px;box-shadow:inset 0 0 0 1px var(--line)}.grm .grpic{height:64px;display:flex;align-items:flex-end;justify-content:center;font-size:22px;color:var(--muted)}.grm .grpic img{image-rendering:pixelated;height:60px}.grm.empty{opacity:.5}.grm small{font-size:10px;color:var(--muted)}.grhead{display:flex;align-items:center;gap:8px;justify-content:center;font-size:12px}.grhead img{width:48px;height:48px;image-rendering:pixelated}.grrow .mini{width:28px;height:28px;image-rendering:pixelated}.grdone{opacity:.7}.grok{font-style:normal;color:#7be38a;font-size:11px}
-.dface{display:flex;flex-direction:column;align-items:center;gap:2px;text-align:center}.dface .dpic{height:92px;width:128px;display:flex;align-items:flex-end;justify-content:center}.dface img{image-rendering:pixelated;max-width:none}.dface img.flip{transform:scaleX(-1)}
-.dface b{font-size:13px;color:#ffb04a;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dface small{font-size:10px;color:var(--muted);line-height:1.3}
+.dface{display:flex;flex-direction:column;align-items:center;gap:2px;text-align:center;min-width:0;width:100%}.dface .dpic{height:92px;width:100%;display:flex;align-items:flex-end;justify-content:center}.dface img{image-rendering:pixelated;max-width:none}.dface img.flip{transform:scaleX(-1)}
+.dface b{display:block;font-size:13px;color:#ffb04a;width:100%;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dface small{display:block;width:100%;font-size:10px;color:var(--muted);line-height:1.3;overflow:hidden;text-overflow:ellipsis}   /* v384: a long nickname is cut with «…» inside its own half — it no longer pushes its hero aside or runs into the other one */
 #duelcv{width:100%;image-rendering:pixelated;box-shadow:0 0 0 2px var(--line);background:#17121f}
-.dbars{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:end;margin:6px 0}.dbars>span{font-family:var(--f-num);color:#ff9a2e}
+.dbars{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px;align-items:end;margin:6px 0}.dbars>span{font-family:var(--f-num);color:#ff9a2e}
 .dbars b{display:block;font-size:12px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dbars div:last-child{text-align:right}
 .dbars i{display:block;height:8px;background:#2a1a1a;box-shadow:inset 0 0 0 1px #000}.dbars u{display:block;height:100%;width:100%;background:#d8443a;transition:width .15s}
 .dbars div:last-child i{transform:scaleX(-1)}
@@ -3213,13 +3213,15 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
    /api/gate every 20 s and reloads the page once the player may play again. Checked once at start too. */
 (()=>{const W=window.Telegram&&window.Telegram.WebApp,API=(window.EMBER_API||'/api').replace(/\/$/,''),f0=window.fetch.bind(window);let shut=false;
   const ask=()=>f0(API+'/gate',{cache:'no-store',headers:{'X-Init-Data':W&&W.initData||''}}).then(r=>r.ok?r.json():null).catch(()=>null);
-  window.__gateShut=()=>{if(shut)return;shut=true;const put=()=>{const d=document.createElement('div');d.id='gateShut';
+  /* v384: a banned player gets «Доступ закрыт» instead (the 423 answer says ban:1, /api/gate says banned) */
+  window.__gateShut=(ban)=>{if(shut)return;shut=true;const put=()=>{const d=document.createElement('div');d.id='gateShut';
       d.style.cssText='position:fixed;inset:0;z-index:2147483000;background:#0f0c17;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;font-family:"Ember Pixel",monospace;color:#e8e2f0';
-      d.innerHTML='<div><div style="font-size:26px;color:#f0a13a;margin-bottom:14px">🔒 Башня закрыта</div><div style="font-size:15px;line-height:1.5;opacity:.85">Идут работы — скоро откроем.<br>Загляни чуть позже.</div></div>';
+      d.innerHTML=ban?'<div><div style="font-size:26px;color:#ff6a6a;margin-bottom:14px">🚫 Доступ закрыт</div><div style="font-size:15px;line-height:1.5;opacity:.85">Администрация закрыла тебе доступ к игре.</div></div>'
+        :'<div><div style="font-size:26px;color:#f0a13a;margin-bottom:14px">🔒 Башня закрыта</div><div style="font-size:15px;line-height:1.5;opacity:.85">Идут работы — скоро откроем.<br>Загляни чуть позже.</div></div>';
       document.body.appendChild(d);};document.body?put():addEventListener('DOMContentLoaded',put);
     const poll=()=>setTimeout(async()=>{const j=await ask();if(j&&j.ok)location.reload();else poll();},20000);poll();};
-  window.fetch=async(...a)=>{const r=await f0(...a);if(r.status===423){try{const u=String(a[0]&&a[0].url||a[0]);if(u.indexOf('/api/')>=0)window.__gateShut();}catch(e){}}return r;};
-  if(W&&W.initData)ask().then(j=>{if(j&&j.ok===false)window.__gateShut();});})();
+  window.fetch=async(...a)=>{const r=await f0(...a);if(r.status===423){try{const u=String(a[0]&&a[0].url||a[0]);if(u.indexOf('/api/')>=0)r.clone().json().then(j=>window.__gateShut(!!(j&&j.ban)),()=>window.__gateShut());}catch(e){}}return r;};
+  if(W&&W.initData)ask().then(j=>{if(j&&j.ok===false)window.__gateShut(!!j.banned);});})();
 window.EmberNet=(()=>{
   const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.initData?W:null;
   const API=(window.EMBER_API||'/api').replace(/\/$/,'');
@@ -8474,7 +8476,7 @@ function duelScene(d){
   const opp=duel.cards[1-me];$('bossName').textContent=String(d.side===0||d.side===1?opp.name||'Соперник':(A.name||'')+' — '+(B.name||'')).toUpperCase();$('bossbar').hidden=false;
   $('myName').textContent=(d.side===0||d.side===1?'ТЫ':String(duel.cards[me].name||'Игрок').toUpperCase())+' · в дуэли здоровье ×'+L.DUEL_HP;$('mybar').hidden=false;
   clog(`Дуэль: ${esc(A.name||'Игрок')} против ${esc(B.name||'Игрок')}. Нажми на арену, чтобы ускорить.`,null,'gold');
-  $('roomTitle').innerHTML=`Дуэль: <b>${esc(A.name||'Игрок')}</b> <span class="boss">vs</span> <b>${esc(B.name||'Игрок')}</b>`;
+  {const cut=t=>{t=String(t||'Игрок');return t.length>11?t.slice(0,10)+'…':t;};$('roomTitle').innerHTML=`Дуэль: <b>${esc(cut(A.name))}</b> <span class="boss">vs</span> <b>${esc(cut(B.name))}</b>`;}   /* v384: long nicknames cut so both fit */
   {const chip=$('modeChip');chip.className='chip boss';chip.textContent='Дуэль';const ri=$('rinfo');if(ri)ri.hidden=true;}
   SFX.play('buff');updateFightBtn();
 }
@@ -8665,7 +8667,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='383';
+const APP_VER='385';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -12931,7 +12933,9 @@ function admGate(){if(!GATE){gateLoad();return `<h2>Доступ к игре</h2
     <div class="dbgrow"><input class="ninput" readonly value="${esc(GATE.link||'')}" style="flex:1;min-width:0;font-size:11px" onclick="this.select()"></div>
     <div class="dbgrow"><button class="btn sm gold" data-act="gate-share">Отправить</button><button class="btn sm" data-act="gate-copy">Скопировать</button><button class="btn sm" data-act="gate-new">Новая ссылка</button></div>
     <p class="note nstat" id="gateStat" style="margin:0"></p>
-    <h2>Допущены (${L.length})</h2>${L.length?`<ol class="lb">${L.map(x=>`<li><span class="ln">${esc(x.name||'без имени')} <small>id ${esc(x.id)}${x.room?' · этаж '+x.room:''}${x.via==='link'?' · по ссылке':''}</small></span><button class="btn sm" data-act="gate-del" data-id="${esc(x.id)}">Убрать</button></li>`).join('')}</ol>`:'<p class="note">Пока никого. Ты сам проходишь всегда.</p>'}`;}
+    <h2>Допущены (${L.length})</h2>${L.length?`<ol class="lb">${L.map(x=>`<li><span class="ln">${esc(x.name||'без имени')} <small>id ${esc(x.id)}${x.room?' · этаж '+x.room:''}${x.via==='link'?' · по ссылке':''}</small></span><button class="btn sm" data-act="gate-del" data-id="${esc(x.id)}">Убрать</button></li>`).join('')}</ol>`:'<p class="note">Пока никого. Ты сам проходишь всегда.</p>'}
+    <h2>Доступ закрыт (${(GATE.bans||[]).length})</h2><p class="note" style="margin:0">Забаненные: им игра закрыта всегда, даже когда она открыта всем. Закрыть доступ — в карточке игрока (вкладка «Игрок»).</p>${(GATE.bans||[]).length?`<ol class="lb">${GATE.bans.map(x=>`<li><span class="ln">${esc(x.name||'без имени')} <small>id ${esc(x.id)}</small></span><button class="btn sm" data-act="ban-del" data-id="${esc(x.id)}">Открыть</button></li>`).join('')}</ol>`:'<p class="note">Никого.</p>'}`;}
+async function banDel(el){const j=await admReq('/admin/ban',{who:String(el.dataset.id),on:0});if(j&&j.ok){if(GATE)GATE.bans=j.bans||[];toast('Доступ открыт',UI.check);adminModal();}else toast('Сервер не принял',null);}
 async function clsLockPost(on){const st=(m,ok)=>{const el=$('clsStat');if(el){el.textContent=m;el.style.color=ok===true?'#7be38a':ok===false?'#ff8a8a':'';}};
   const W=window.Telegram&&window.Telegram.WebApp;if(!W||!W.initData){st('Менять можно только из Telegram с аккаунта владельца',false);return;}
   st('Отправляю…');try{const r=await fetch(NOTICE_API+'/admin/clslock',{method:'POST',headers:{'Content-Type':'application/json','X-Init-Data':W.initData},body:JSON.stringify({on})});
@@ -13009,6 +13013,8 @@ function admCard(){const P=ADM.p;if(!P)return ADM.msg?`<p class="note">${esc(ADM
     <label class="admtell"><input type="checkbox" id="admTell" ${ADM.tell!==false?'checked':''}> сообщить игроку в боте</label>
     <h2>Скрыть игрока</h2><p class="note" style="margin:0">${P.ac&&P.ac.status==='banned'?'Игрок скрыт: его нет в топе, дуэлях и группах, урон по боссам не засчитывается.':'Уберёт игрока из топа, дуэлей и групп, урон по боссам перестанет засчитываться. Играть сам он сможет. Можно вернуть.'}</p>
     ${P.ac&&P.ac.status==='banned'?`<button class="btn sm" data-act="adm-hide" data-on="0">Вернуть игрока</button>`:`<button class="btn sm danger" data-act="adm-hide" data-on="1">Скрыть игрока</button>`}
+    <h2>Закрыть доступ</h2><p class="note" style="margin:0">${P.ban?'<b style="color:#ff8a8a">Доступ закрыт</b>: игрок видит «🚫 Доступ закрыт» и не может играть совсем.':'Полный бан: игрок не сможет открыть игру вообще (видит «🚫 Доступ закрыт»), заодно скрывается из топа, дуэлей и групп. Можно вернуть.'}</p>
+    ${P.ban?`<button class="btn sm" data-act="adm-ban" data-on="0">Открыть доступ</button>`:`<button class="btn sm danger" data-act="adm-ban" data-on="1">Закрыть доступ</button>`}
     <h2>Сброс прогресса</h2><p class="note" style="margin:0">Герой, вещи и этажи обнуляются, игрок уходит из топа. Звёзды и пропуски остаются.</p>
     <button class="btn sm danger" data-act="w-one">Сбросить этого игрока</button></div>`;}
 function adminModal(){ADM.open=true;const T=ADM.tab;
@@ -13059,6 +13065,11 @@ async function admFind(){const who=(($('wipeWho')||{}).value||'').trim();ADM.q=w
     if(r.ok&&j&&j.ok){ADM.p=j.p;ADM.msg='';}else ADM.msg=r.status===404?'Игрок не найден. Ник ищется только у тех, кто хоть раз открывал игру; можно указать id.':'Сервер не ответил ('+r.status+')';}
   catch(e){ADM.msg='Нет связи с сервером';}
   if(ADM.open&&ADM.tab==='player'&&$('admCard'))$('admCard').innerHTML=admCard();}
+async function admBan(el){const P=ADM.p;if(!P)return;const on=el.dataset.on==='1';   /* v384 full ban */
+  if(on&&!el.dataset.sure){el.dataset.sure='1';el.textContent='Точно закрыть?';setTimeout(()=>{if(el.isConnected){delete el.dataset.sure;el.textContent='Закрыть доступ';}},4000);return;}
+  const j=await admReq('/admin/ban',{who:String(P.id),on:on?1:0});
+  if(j&&j.ok){P.ban=on;if(on){P.ac={status:'banned',reasons:(P.ac&&P.ac.reasons)||[]};P.flagged=1;}if(GATE&&j.bans)GATE.bans=j.bans;toast(on?'Доступ закрыт':'Доступ открыт',UI.check);SFX.play('coin');if($('admCard'))$('admCard').innerHTML=admCard();}
+  else toast(j&&j.reason==='admin'?'Админа забанить нельзя':'Сервер не принял',null);}
 async function admHide(el){const P=ADM.p;if(!P)return;const on=el.dataset.on==='1';
   if(on&&!el.dataset.sure){el.dataset.sure='1';el.textContent='Точно скрыть?';setTimeout(()=>{if(el.isConnected){delete el.dataset.sure;el.textContent='Скрыть игрока';}},4000);return;}
   const j=await admReq('/admin/ac',{action:on?'ban':'clear',uid:P.id});
@@ -13295,7 +13306,7 @@ document.addEventListener('click',ev=>{
       <p class="note">Для подтверждения напиши <b>СБРОС</b>:</p><input id="wipeConf" class="ninput" maxlength="10" autocomplete="off">
       <div class="row"><button class="btn" data-act="gear-back">Отмена</button><button class="btn danger" data-act="w-all-ok">Сбросить всех</button></div></div>`);break;
     case'w-all-ok':{const c=(($('wipeConf')||{}).value||'').trim().toUpperCase();if(c!=='СБРОС'){toast('Напиши СБРОС заглавными, чтобы подтвердить',null);break;}wipeReq({all:1,confirm:c});break;}
-    case'gear-back':ADM.open=false;gearModal();break;case'adm-open':ADM.open=true;adminModal();break;case'adm-tab':ADM.tab=el.dataset.t;try{localStorage.setItem('adm.tab',ADM.tab);}catch(e){}adminModal();break;case'adm-find':admFind();break;case'adm-skip':admSkip(el.dataset.n!=null?+el.dataset.n:null);break;case'adm-hide':admHide(el);break;
+    case'gear-back':ADM.open=false;gearModal();break;case'adm-open':ADM.open=true;adminModal();break;case'adm-tab':ADM.tab=el.dataset.t;try{localStorage.setItem('adm.tab',ADM.tab);}catch(e){}adminModal();break;case'adm-find':admFind();break;case'adm-skip':admSkip(el.dataset.n!=null?+el.dataset.n:null);break;case'adm-hide':admHide(el);break;case'adm-ban':admBan(el);break;case'ban-del':banDel(el);break;
     case'notify-yes':closeModal();S.notify=0;toggleNotify(null);break;
     case'reroll':{const c=refreshCost()*(shopMode==='rare'?2:1);if(S.gold<c)break;S.gold-=c;const rr=((shopMode==='rare'?S.rare:S.shop)||{}).rr||0;if(shopMode==='rare')genRare();else genShop();(shopMode==='rare'?S.rare:S.shop).rr=rr+1;shopTalk='Свежий товар! Только что с повозки.';SFX.play('coin');renderShop();break;}
     case'fr-':farmRoom=Math.max(1,farmRoom-1);openModal(farmModal.body());farmBind();break;
@@ -13470,7 +13481,7 @@ function start(data){
   setTimeout(()=>{try{mbBoot();}catch(e){}},900);   // v256: a giveaway link from the chat
   requestAnimationFrame(t=>{lastTs=t;requestAnimationFrame(loop);});
   window.__emberNav={closeModal,setTab,modalOpen:()=>!$('modal').hidden};
-  if(location.protocol==='file:'||/^(localhost|127\.0\.0\.1)$/.test(location.hostname))window.__ember={dz:()=>({duelScene,mbFill,duelCleanup,grWatch,grCleanup,restMs}),art:()=>({itemIcon,UI,lookPortraitWide,myLook,L}),shareCards:()=>({ch:challengeCard(),du:duelCard()}),disc:()=>{const tid=curLook.tid,P=mStaffPx(tid);let r='';const ks=[...P.keys()].map(k=>k.split(',').map(Number));const x0=Math.min(...ks.map(k=>k[0])),x1=Math.max(...ks.map(k=>k[0])),y0=Math.min(...ks.map(k=>k[1])),y1=Math.max(...ks.map(k=>k[1]));for(let y=y0;y<=y1;y++){for(let x=x0;x<=x1;x++)r+=P.has(x+','+y)?'#':'.';r+='\n';}return JSON.stringify({tid,wk:mWK(),disc:mStaffDisc(tid),head:mStaffHead(tid),x0,y0})+'\n'+r;},seq:(cls,kit,hs)=>hs.map(o=>mbAs(cls,()=>{const c=mk(90,84),g0=g;g=ctx2(c);const fk=Object.assign({hitT:0,kind:L.CLASSES[cls].weapon,style:L.CLASSES[cls].style},o);const ps=poseFor(fk,o.t||0);try{drawRig(44,66,fk.face,ps,{t:o.t||0,look:curLook,front:fk.fv>0,glint:0,rig:mbRig(cls,kit),kind:fk.kind});}finally{g=g0;}return c.toDataURL();},kit)),hs:()=>{if(!fight)return '';const h=fight.f.hero;return JSON.stringify({s:h.state,a:+((h.anim||0)/(h.dur||1)).toFixed(2),fv:h.fv,face:h.face,st:h.style,x:Math.round(h.x),y:Math.round(h.y)});},idle:(cls,kit,front,n,dt)=>{const out=[];for(let i=0;i<n;i++){const t=i*(dt||0.05);out.push(mbAs(cls,()=>renderRigImg(front,90,70,mbRig(cls,kit),cls,t),kit).toDataURL());}return out;},mbAtk:(cls,kit)=>{for(const k in MBF)delete MBF[k];const F=mbFrames(cls,kit);return [1,-1].map(fv=>F.atk[fv].concat(F.idle[fv]).map(fr=>fr.c.toDataURL()));},cards:{grCard,duelCard,winnerCard,challengeCard},lookWide:lk=>lookPortraitWide(lk).toDataURL(),grRefresh:()=>grRefresh(),setSeason:v=>{SEASON=v;},setPathView:v=>setPathView(v),starsCall:(k,a)=>starsCall(k,a),setGRM:v=>{GRM=v;grBarUpd();},setSTARS:v=>{STARS=v;},grWatch:v=>grWatch(v),grSection:()=>grSection(),get GRS(){return GRS;},persist:()=>persist(),nftTest:items=>{NFTS=items;nftModal();},nftDrop:n=>nftShowDrop(n),SC,get S(){return S;},get AUTO(){return AUTO;},autoAfter:r=>autoAfter(r),get STARS(){return STARS;},updateFightBtn,setPick:v=>{pickSel=v;},get fight(){return fight;},closeModal,setTab,startFight,testRoom:r=>!!buildRoom(r),enterRoom:r=>enterRoom(r,'progress'),testArt:(lk)=>{const a=sideArt(lk);lookPortrait(lk);return !!a;},modalOpen:()=>!$('modal').hidden};
+  if(location.protocol==='file:'||/^(localhost|127\.0\.0\.1)$/.test(location.hostname))window.__ember={dz:()=>({duelScene,mbFill,duelCleanup,grWatch,grCleanup,restMs}),art:()=>({itemIcon,UI,lookPortraitWide,myLook,L}),shareCards:()=>({ch:challengeCard(),du:duelCard()}),disc:()=>{const tid=curLook.tid,P=mStaffPx(tid);let r='';const ks=[...P.keys()].map(k=>k.split(',').map(Number));const x0=Math.min(...ks.map(k=>k[0])),x1=Math.max(...ks.map(k=>k[0])),y0=Math.min(...ks.map(k=>k[1])),y1=Math.max(...ks.map(k=>k[1]));for(let y=y0;y<=y1;y++){for(let x=x0;x<=x1;x++)r+=P.has(x+','+y)?'#':'.';r+='\n';}return JSON.stringify({tid,wk:mWK(),disc:mStaffDisc(tid),head:mStaffHead(tid),x0,y0})+'\n'+r;},seq:(cls,kit,hs)=>hs.map(o=>mbAs(cls,()=>{const c=mk(90,84),g0=g;g=ctx2(c);const fk=Object.assign({hitT:0,kind:L.CLASSES[cls].weapon,style:L.CLASSES[cls].style},o);const ps=poseFor(fk,o.t||0);try{drawRig(44,66,fk.face,ps,{t:o.t||0,look:curLook,front:fk.fv>0,glint:0,rig:mbRig(cls,kit),kind:fk.kind});}finally{g=g0;}return c.toDataURL();},kit)),hs:()=>{if(!fight)return '';const h=fight.f.hero;return JSON.stringify({s:h.state,a:+((h.anim||0)/(h.dur||1)).toFixed(2),fv:h.fv,face:h.face,st:h.style,x:Math.round(h.x),y:Math.round(h.y)});},idle:(cls,kit,front,n,dt)=>{const out=[];for(let i=0;i<n;i++){const t=i*(dt||0.05);out.push(mbAs(cls,()=>renderRigImg(front,90,70,mbRig(cls,kit),cls,t),kit).toDataURL());}return out;},mbAtk:(cls,kit)=>{for(const k in MBF)delete MBF[k];const F=mbFrames(cls,kit);return [1,-1].map(fv=>F.atk[fv].concat(F.idle[fv]).map(fr=>fr.c.toDataURL()));},cards:{grCard,duelCard,winnerCard,challengeCard},lookWide:lk=>lookPortraitWide(lk).toDataURL(),grRefresh:()=>grRefresh(),setSeason:v=>{SEASON=v;},setPathView:v=>setPathView(v),starsCall:(k,a)=>starsCall(k,a),setGRM:v=>{GRM=v;grBarUpd();},setSTARS:v=>{STARS=v;},grWatch:v=>grWatch(v),grSection:()=>grSection(),get GRS(){return GRS;},persist:()=>persist(),nftTest:items=>{NFTS=items;nftModal();},nftDrop:n=>nftShowDrop(n),SC,get S(){return S;},get AUTO(){return AUTO;},autoAfter:r=>autoAfter(r),get STARS(){return STARS;},updateFightBtn,setPick:v=>{pickSel=v;},get fight(){return fight;},closeModal,setTab,startFight,testRoom:r=>!!buildRoom(r),enterRoom:r=>enterRoom(r,'progress'),testArt:(lk)=>{const a=sideArt(lk);lookPortrait(lk);return !!a;},modalOpen:()=>!$('modal').hidden,vsTest:(a,b)=>openModal('<div class="sheet px px-gold"><div class="rw-title">VS</div>'+dvsPair(a,b)+'</div>')};
   const hot=window.claude&&window.claude.hot;if(hot&&hot.snapshot)hot.snapshot(()=>({save:S}));
 }
 const hot=window.claude&&window.claude.hot;
@@ -13763,6 +13774,8 @@ const MB_N3=['nikita','max','alex','lisa','kostya','dima','katya','ivan','olga',
 function mbBotName(rnd){const r=rnd();if(r<0.45)return MB_N1[(rnd()*MB_N1.length)|0]+MB_N2[(rnd()*MB_N2.length)|0];
   if(r<0.85)return MB_N3[(rnd()*MB_N3.length)|0]+(rnd()<0.6?'_'+((rnd()*999)|0):MB_N2[(rnd()*MB_N2.length)|0]);return MB_N1[(rnd()*MB_N1.length)|0]+((rnd()*9999)|0);}
 function mbMyName(){try{const u=Telegram.WebApp.initDataUnsafe.user;if(u)return u.username||[u.first_name,u.last_name].filter(Boolean).join(' ')||'Ты';}catch(e){}return 'Ты';}
+/* v384: cut a text to a width with «…» (nicknames on the canvas must not cover heroes or each other) */
+function fitTxt(q,t,w){t=String(t);if(q.measureText(t).width<=w)return t;let a=0,b=t.length;while(a<b){const m=(a+b+1)>>1;q.measureText(t.slice(0,m)+'…').width<=w?a=m:b=m-1;}return t.slice(0,a)+'…';}
 const mbAt=n=>/^[A-Za-z0-9_]{3,}$/.test(n)?'@'+n:n;
 
 /* ---------- 4. sprites: every class drawn once with the game's own rig, then reused for hundreds of fighters ---------- */
@@ -14052,7 +14065,7 @@ function mbDraw(V){
   // screen-space text: names, popups
   q.setTransform(1,0,0,1,0,0);const sx=x=>x*z+ox,sy=y=>y*z+oy,fs=Math.round(9*dpr);
   q.font=`${fs}px 'Ember Pixel',monospace`;q.textAlign='center';q.textBaseline='bottom';
-  const label=(f,col)=>{if(!f.name)return;const x=sx(f.x),y=sy(f.y-(f.me?42:f.skel?30:34))-4*dpr;const nm=mbAt(f.name);const w=q.measureText(nm).width;q.fillStyle='rgba(11,9,16,.72)';q.fillRect(x-w/2-3*dpr,y-fs-2*dpr,w+6*dpr,fs+3*dpr);q.fillStyle=col;q.fillText(nm,x,y);};
+  const label=(f,col)=>{if(!f.name)return;const x=sx(f.x),y=sy(f.y-(f.me?42:f.skel?30:34))-4*dpr;const nm=fitTxt(q,mbAt(f.name),64*dpr);/* v384: a long nickname is cut with «…» */const w=q.measureText(nm).width;q.fillStyle='rgba(11,9,16,.72)';q.fillRect(x-w/2-3*dpr,y-fs-2*dpr,w+6*dpr,fs+3*dpr);q.fillStyle=col;q.fillText(nm,x,y);};
   if(z>=2.2*dpr||W.alive<=10){for(const f of vis){if(!f.alive||f.me)continue;if(W.alive<=10||(V.follow&&V.follow===f)||(W.me&&(W.me.tgt===f))||(W.teams&&z>=2.2*dpr))label(f,f.skel?'#7be38a':W.teams&&f.team>=0?CW_TXT[f.team]:f===V.follow?'#ffe08a':'#f0e7d3');}/* a skeleton: its necromancer's name, in green */}
   if(W.me&&W.me.alive){label(W.me,'#ffd24a');}
   if(z>=1.8*dpr){for(const p of W.pops){const x=sx(p.x),y=sy(p.y-p.t*18);if(x<-50||x>cw+50||y<-50||y>ch+50)continue;q.globalAlpha=Math.min(1,(1-p.t/p.life)*2);

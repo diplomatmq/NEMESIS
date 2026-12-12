@@ -13,6 +13,8 @@ from contextlib import contextmanager
 
 log = logging.getLogger("emberspire.db")
 
+_Q_CACHE = {}   # v384: (query text, has params) -> translated text
+
 
 class _ThreadConnection:
     """A PostgreSQL connection that closes itself when its thread ends.
@@ -235,11 +237,8 @@ class PostgreSQLAdapter:
         
         return result
     
-    def execute(self, query, params=None):
-        """Execute a query with automatic table prefixing."""
-        conn = self._get_connection()
-        cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        
+    def _translate(self, query, params):
+        """SQLite text -> PostgreSQL text (depends only on the text and on whether parameters are passed)."""
         # Add table prefix
         prefixed_query = self._prefix_table(query)
         
@@ -323,6 +322,21 @@ class PostgreSQLAdapter:
                 for col in all_time_cols:
                     # Replace: column < %s with: column < to_timestamp(%s)
                     pg_query = re.sub(f'{col}\s*(<|>|<=|>=|=)\s*%s', f'{col} \\1 to_timestamp(%s)', pg_query)
+        return pg_query
+    
+    def execute(self, query, params=None):
+        """Execute a query with automatic table prefixing."""
+        conn = self._get_connection()
+        cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        
+        # v384: the same few hundred statements come again and again, so each is translated once and remembered
+        _ck = (query, bool(params))
+        pg_query = _Q_CACHE.get(_ck)
+        if pg_query is None:
+            pg_query = self._translate(query, params)
+            if len(_Q_CACHE) > 5000:
+                _Q_CACHE.clear()
+            _Q_CACHE[_ck] = pg_query
         
         try:
             if params:

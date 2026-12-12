@@ -327,18 +327,36 @@ def _cls_key(c):
     return "duelist" if c.lower() == "гамблер" else ""
 
 _look_cache = {}
+_LB_CACHE = {}       # v384: class key -> (when, rows, counts): the podium and the class counts are the same for everyone for a few seconds
+
 def leaderboard(user, cls=""):
     """The tower's top, or (v195) the top of one class; with the list of classes that have players on the board."""
     key = _cls_key(cls)
+    al = _cls_aliases(key) if key else []
+    ph = ",".join("?" * len(al))
+    now = time.time()
     with db_lock:
-        if key:
-            al = _cls_aliases(key)
-            ph = ",".join("?" * len(al))
-            top = db.execute(f"""SELECT id, name, cls, room, level FROM players WHERE flagged=0 AND room>0 AND cls IN ({ph})
-                                 ORDER BY room DESC, reached ASC LIMIT ?""", (*al, TOP_N)).fetchall()
-        else:
-            top = db.execute("""SELECT id, name, cls, room, level FROM players WHERE flagged=0 AND room>0
-                                ORDER BY room DESC, reached ASC LIMIT ?""", (TOP_N,)).fetchall()
+        c = _LB_CACHE.get(key)
+        if not c or now - c[0] > 5:
+            if key:
+                top = db.execute(f"""SELECT id, name, cls, room, level FROM players WHERE flagged=0 AND room>0 AND cls IN ({ph})
+                                     ORDER BY room DESC, reached ASC LIMIT ?""", (*al, TOP_N)).fetchall()
+            else:
+                top = db.execute("""SELECT id, name, cls, room, level FROM players WHERE flagged=0 AND room>0
+                                    ORDER BY room DESC, reached ASC LIMIT ?""", (TOP_N,)).fetchall()
+            base = []
+            for i, (pid, n, cl, r, lv) in enumerate(top):
+                lk = _look_cache.get(pid)  # what the hero wears, for the portraits on the podium (v232: kept 20 s, a save is 20+ KB to read)
+                if not lk or now - lk[0] > 20:
+                    sv = _save_of(pid)
+                    lk = _look_cache[pid] = (now, _look(sv) if sv else None)
+                base.append((pid, {"rank": i + 1, "name": n, "cls": CLS_RU.get(cl, cl), "room": r, "level": lv or 0, "tag": _tag(pid), "look": lk[1]}))
+            counts = {}
+            for cl, n in db.execute("SELECT cls, COUNT(*) FROM players WHERE flagged=0 AND room>0 GROUP BY cls").fetchall():
+                k = _cls_key(cl)
+                if k:
+                    counts[k] = counts.get(k, 0) + n
+            c = _LB_CACHE[key] = (now, base, counts)
         me = db.execute("SELECT room, reached, cls FROM players WHERE id=?", (user["id"],)).fetchone()
         my_key = _cls_key(me[2]) if me else ""
         rank = None
@@ -349,21 +367,9 @@ def leaderboard(user, cls=""):
             else:
                 rank = 1 + db.execute("""SELECT COUNT(*) FROM players WHERE flagged=0 AND (room>? OR (room=? AND reached<?))""",
                                       (me[0], me[0], me[1])).fetchone()[0]
-        rows = []
-        for i, (pid, n, c, r, lv) in enumerate(top):
-            lk = _look_cache.get(pid)  # what the hero wears, for the portraits on the podium (v232: kept 20 s, a save is 20+ KB to read)
-            if not lk or time.time() - lk[0] > 20:
-                sv = _save_of(pid)
-                lk = _look_cache[pid] = (time.time(), _look(sv) if sv else None)
-            rows.append({"rank": i + 1, "name": n, "cls": CLS_RU.get(c, c), "room": r, "level": lv or 0, "me": pid == user["id"], "tag": _tag(pid),
-                         "look": lk[1]})
-        counts = {}
-        for c, n in db.execute("SELECT cls, COUNT(*) FROM players WHERE flagged=0 AND room>0 GROUP BY cls").fetchall():
-            k = _cls_key(c)
-            if k:
-                counts[k] = counts.get(k, 0) + n
         db.commit()
-    classes = [{"key": k, "ru": CLS_RU.get(k, k), "n": n} for k, n in sorted(counts.items(), key=lambda x: -x[1])]
+    rows = [dict(r, me=pid == user["id"]) for pid, r in c[1]]
+    classes = [{"key": k, "ru": CLS_RU.get(k, k), "n": n} for k, n in sorted(c[2].items(), key=lambda x: -x[1])]
     return 200, {"top": rows, "me": {"rank": rank, "room": me[0]} if rank else None, "cls": key, "my_cls": my_key, "classes": classes}
 
 # ---------------------------------------------------------------- friends
@@ -1115,10 +1121,40 @@ def _gate_token():
         db.commit()
     return t
 
+# v384: a full ban — the person cannot use the game at all (every request answers 423 «ban»), and he is hidden as with «Скрыть».
+# Kept in kv 'bans' = {uid: {"n": name, "t": when, "by": admin, "why": text}} and in memory: checked on every request without a query.
+_BANS = None
+_GATE_C = [0.0, False]          # the gate's state, read at most once in 3 s (it was a locked query on every request)
+
+def _bans():
+    global _BANS
+    if _BANS is None:
+        try:
+            d = json.loads(_kv_get("bans", "{}") or "{}")
+            _BANS = d if isinstance(d, dict) else {}
+        except ValueError:
+            _BANS = {}
+    return _BANS
+
+def is_banned(uid):
+    return uid not in ADMIN_IDS and str(uid) in (_BANS if _BANS is not None else {})
+
+def _gate_closed_fast():
+    now = time.time()
+    if now - _GATE_C[0] > 3:
+        with db_lock:
+            _GATE_C[1] = gate_closed()
+        _GATE_C[0] = now
+    return _GATE_C[1]
+
 def gate_pass(u, fields):
     """True when this user may use the game now. Caller does not hold db_lock."""
     uid = u["id"]
     if uid in ADMIN_IDS:
+        return True
+    if is_banned(uid):
+        return False
+    if not _gate_closed_fast():
         return True
     with db_lock:
         if not gate_closed():
@@ -1148,8 +1184,10 @@ def gate_get(u, fields):
     with db_lock:
         closed = gate_closed()
         if u["id"] not in ADMIN_IDS:
+            if is_banned(u["id"]):
+                return 200, {"closed": True, "ok": False, "banned": True}
             return 200, {"closed": closed, "ok": ok}
-        return 200, {"closed": closed, "ok": True, "list": _gate_list(), "link": app_link("gt_" + _gate_token())}
+        return 200, {"closed": closed, "ok": True, "list": _gate_list(), "link": app_link("gt_" + _gate_token()), "bans": ban_list()}
 
 def gate_set(u, body):
     """the owner's switch and his list: {on} | {add: id or hero name} | {del: id} | {newlink: 1}"""
@@ -1159,6 +1197,7 @@ def gate_set(u, body):
         ids = _gate_ids()
         if "on" in body:
             _kv_set("gate", "1" if body.get("on") else "0")
+            _GATE_C[0] = 0.0
             log.info("gate %s by %s", "CLOSED" if body.get("on") else "opened", u["id"])
         if body.get("add") not in (None, ""):
             a = str(body.get("add")).strip().lstrip("@")
@@ -1778,6 +1817,40 @@ def find_player(q):
             return r
     return db.execute("SELECT id, name, username, room, level FROM players WHERE lower(username)=lower(?)", (q,)).fetchone()
 
+def admin_ban(user, body):
+    """v384: {who: @username | id, on: 1|0, why} — closes or opens the game for one person. A ban also hides him (as «Скрыть»);
+    lifting it leaves him hidden: «Показать» in his card brings him back to the tops."""
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    with db_lock:
+        r = find_player(body.get("who"))
+        if not r:
+            return 404, {"ok": False, "reason": "not found"}
+        uid = int(r[0])
+        if uid in ADMIN_IDS:
+            return 400, {"ok": False, "reason": "admin"}
+        bans = dict(_bans())
+        if body.get("on"):
+            bans[str(uid)] = {"n": (r[1] or r[2] or "")[:40], "t": int(time.time()), "by": user["id"], "why": str(body.get("why") or "")[:200]}
+            if not db.execute("SELECT 1 FROM ac_flags WHERE uid=?", (uid,)).fetchone():
+                db.execute("INSERT INTO ac_flags(uid, ts, status, reasons, kinds, cleared, notified, info) VALUES(?,?,?,?,?,?,?,?)",
+                           (uid, int(time.time()), "banned", json.dumps(["доступ закрыт админом"], ensure_ascii=False),
+                            "admin", "", int(time.time()), "{}"))
+            db.execute("UPDATE ac_flags SET status='banned' WHERE uid=?", (uid,))
+            db.execute("UPDATE players SET flagged=1 WHERE id=?", (uid,))
+        else:
+            bans.pop(str(uid), None)
+        _kv_set("bans", json.dumps(bans, ensure_ascii=False))
+        db.commit()
+        global _BANS
+        _BANS = bans
+    log.info("ban %s: %s by %s", "ON" if body.get("on") else "off", uid, user["id"])
+    return 200, {"ok": True, "id": uid, "name": r[1], "username": r[2], "ban": bool(body.get("on")), "bans": ban_list()}
+
+def ban_list():
+    return [{"id": k, "name": (v or {}).get("n", ""), "t": (v or {}).get("t", 0), "why": (v or {}).get("why", "")}
+            for k, v in sorted(_bans().items(), key=lambda kv: -int((kv[1] or {}).get("t", 0)))]
+
 def admin_wipe(user, body):
     if user["id"] not in ADMIN_IDS:
         return 403, {"ok": False}
@@ -1828,6 +1901,7 @@ def admin_player(user, qs):
                                    "ledger": [{"what": w, "delta": as_int(d, -10**12, 10**12), "n": as_int(n, -10**12, 10**12), "times": c} for w, d, n, c in led],
                                    "raid": {"dmg": rd[0] or 0, "best": rd[1] or 0, "hits": rd[2] or 0, "chats": rd[3] or 0},
                                    "ac": {"status": ac[0], "reasons": acr} if ac else None,
+                                   "ban": str(uid) in _bans(),
                                    "partner": ((pr[0] or "") + (" @" + pr[1] if pr[1] else "")).strip() if pr else None}}
 
 def admin_skips(user, body):
@@ -2429,10 +2503,67 @@ DUEL_SAME_GAP = 3600         # the same opponent once an hour
 ENGINE = os.path.join(HERE, "duel_engine.js")
 NODE = shutil.which("node") or shutil.which("nodejs")
 
+DUEL_WORKER = os.path.join(HERE, "duel_worker.js")
+
+class _DuelWorkers:
+    """v384: two duel engines kept running (duel_worker.js). Before, every duel and every strength check started Node anew and made it
+    read and compile the whole 2 MB page — at a rush of players duels and anything waiting for them stood in a queue for seconds."""
+    def __init__(self, n=2):
+        self.slots = [{"p": None, "lock": threading.Lock()} for _ in range(n)]
+        self.rr = 0
+    def call(self, q, timeout=30):
+        if not NODE or not os.path.exists(DUEL_WORKER):
+            return None
+        order = list(range(len(self.slots)))
+        self.rr = (self.rr + 1) % len(self.slots)
+        order = order[self.rr:] + order[:self.rr]
+        slot = None
+        for i in order:                      # a free engine first; if both are busy, wait for the next in turn
+            if self.slots[i]["lock"].acquire(blocking=False):
+                slot = self.slots[i]
+                break
+        if slot is None:
+            slot = self.slots[order[0]]
+            slot["lock"].acquire()
+        try:
+            for attempt in (0, 1):
+                try:
+                    if not slot["p"] or slot["p"].poll() is not None:
+                        slot["p"] = subprocess.Popen([NODE, DUEL_WORKER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                     stderr=subprocess.DEVNULL, cwd=HERE)
+                    p = slot["p"]
+                    p.stdin.write((json.dumps(q) + "\n").encode())
+                    p.stdin.flush()
+                    r, _w, _x = select.select([p.stdout], [], [], timeout)
+                    if not r:
+                        raise TimeoutError("duel worker timeout")
+                    line = p.stdout.readline()
+                    if not line:
+                        raise EOFError("duel worker gone")
+                    return json.loads(line.decode())
+                except Exception as e:
+                    log.warning("duel worker (%s): %s", attempt, e)
+                    try:
+                        slot["p"].kill()
+                    except Exception:
+                        pass
+                    slot["p"] = None
+            return None
+        finally:
+            slot["lock"].release()
+
+DUELW = _DuelWorkers(2)
+
 def engine(q):
     if not NODE:
         log.warning("duels need Node.js: apt install -y nodejs")
         return None
+    if q.get("mode") in ("stats", "fight", "gr", "wb"):
+        r = DUELW.call(q, timeout=40)
+        if r is not None and not r.get("error"):
+            return r
+        if r is not None:
+            log.warning("duel worker: %s", r.get("error"))
     try:
         p = subprocess.run([NODE, ENGINE], input=json.dumps(q).encode(), capture_output=True, timeout=40)
         r = json.loads(p.stdout.decode() or "{}")
@@ -2443,6 +2574,15 @@ def engine(q):
         log.warning("duel engine: %s", r["error"])
         return None
     return r
+
+def engine_unlocked(q):
+    """v384: the caller holds db_lock and has already marked its lobby «fighting» and committed. A group or world boss fight
+    takes a second or more: the lock is let go meanwhile, so the rest of the game (tops, duels, saves) does not stand still."""
+    db_lock.release()
+    try:
+        return engine(q)
+    finally:
+        db_lock.acquire()
 
 def _save_of(uid):
     r = db.execute("SELECT data FROM saves WHERE uid=?", (uid,)).fetchone()
@@ -2496,19 +2636,19 @@ def leaderboard_page(user, qs):
             page = (my_rank - 1) // LB_PAGE
         if q:
             ql = q.lower()       # matched here, not in SQL: SQLite's LOWER()/LIKE leave Cyrillic case as it is
-            rows = [r[:6] for r in db.execute(f"""SELECT id, name, cls, room, level, reached, username FROM players WHERE {where}
+            rows = [r[:6] + (r[7],) for r in db.execute(f"""SELECT id, name, cls, room, level, reached, username, dtag FROM players WHERE {where}
                                                  ORDER BY room DESC, reached ASC""", tuple(args)).fetchall()
                     if ql in (r[1] or "").lower() or ql in (r[6] or "").lower()][:LB_PAGE]
             ranks = [1 + db.execute(f"SELECT COUNT(*) FROM players WHERE {where} AND (room>? OR (room=? AND reached<?))",
                                     (*args, r[3], r[3], r[5])).fetchone()[0] for r in rows]
             pages = 1
         else:
-            rows = db.execute(f"""SELECT id, name, cls, room, level, reached FROM players WHERE {where}
+            rows = db.execute(f"""SELECT id, name, cls, room, level, reached, dtag FROM players WHERE {where}
                                   ORDER BY room DESC, reached ASC LIMIT {LB_PAGE} OFFSET {page * LB_PAGE}""", tuple(args)).fetchall()
             ranks = [page * LB_PAGE + i + 1 for i in range(len(rows))]
             pages = max(1, (total + LB_PAGE - 1) // LB_PAGE)
-        out = [{"rank": rk, "name": n or "Игрок", "cls": CLS_RU.get(c, c), "room": r, "level": lv or 0, "me": pid == uid, "tag": _tag(pid)}
-               for (pid, n, c, r, lv, _re), rk in zip(rows, ranks)]
+        out = [{"rank": rk, "name": n or "Игрок", "cls": CLS_RU.get(c, c), "room": r, "level": lv or 0, "me": pid == uid, "tag": dt or _tag(pid)}
+               for (pid, n, c, r, lv, _re, dt), rk in zip(rows, ranks)]     # v384: the tag comes with the row, not a query each
         db.commit()
     return 200, {"ok": True, "rows": out, "page": page, "pages": pages, "total": total, "per": LB_PAGE, "my_rank": my_rank, "cls": key, "q": q}
 
@@ -4429,7 +4569,7 @@ def gr_start(user, body):
         db.execute("UPDATE gr_lobby SET status='fighting' WHERE id=? AND status='open'", (gid,))
         db.commit()
         seed = _seed("gr" + gid)
-        R = engine({"mode": "gr", "saves": saves, "b": L["b"], "seed": seed})
+        R = engine_unlocked({"mode": "gr", "saves": saves, "b": L["b"], "seed": seed})
         if not R:
             db.execute("UPDATE gr_lobby SET status='open' WHERE id=?", (gid,))
             db.commit()
@@ -4632,7 +4772,7 @@ def _wb_run(L):
         db.commit()
         return []
     seed = _seed("wb" + L["id"])
-    R = engine({"mode": "wb", "saves": saves, "b": L["b"], "seed": seed})
+    R = engine_unlocked({"mode": "wb", "saves": saves, "b": L["b"], "seed": seed})
     if not R:
         db.execute("UPDATE wb_lobby SET status='open', start_at=? WHERE id=?", (time.time() + WB_WAIT, L["id"]))
         db.commit()
@@ -4869,13 +5009,15 @@ CLAN_EMB = ["🐉", "🔥", "⚔️", "🛡", "👑", "💀", "🐺", "🦅", "�
             "🗡", "🏹", "🔱", "💎", "🍀", "🌹", "🦂", "🕷", "🐻", "🦊", "👁", "☠️", "🌋", "🌊"]
 db.execute("""CREATE TABLE IF NOT EXISTS clans(id TEXT PRIMARY KEY, name TEXT, lname TEXT, emblem TEXT, leader BIGINT, founder BIGINT,
   created REAL DEFAULT 0, xp INTEGER DEFAULT 0)""")
-try:
-    db.execute("ALTER TABLE clans ADD COLUMN IF NOT EXISTS xp INTEGER DEFAULT 0")      # v288 test servers made the table without it
-except Exception:
+if "xp" not in {r[1] for r in db.execute("PRAGMA table_info(clans)")}:   # v384: checked first — works the same on SQLite and PostgreSQL
     try:
-        db.rollback()
+        db.execute("ALTER TABLE clans ADD COLUMN xp INTEGER DEFAULT 0")      # v288 test servers made the table without it
+        db.commit()
     except Exception:
-        pass
+        try:
+            db.rollback()
+        except Exception:
+            pass
 db.execute("CREATE TABLE IF NOT EXISTS clan_apps(pk TEXT PRIMARY KEY, clan TEXT, uid BIGINT, ts REAL DEFAULT 0)")
 db.execute("CREATE INDEX IF NOT EXISTS clan_apps_c ON clan_apps(clan)")
 db.execute("CREATE TABLE IF NOT EXISTS clan_members(uid BIGINT PRIMARY KEY, clan TEXT, joined REAL DEFAULT 0)")
@@ -5616,6 +5758,19 @@ def _kv_get(k, dflt=None):
 
 def _kv_set(k, v):
     db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (k, str(v)))
+
+# v384: at import, so it happens under server_postgres.py too (it does not run server.py's main block)
+with db_lock:
+    _bans()                      # the ban list in memory before the first request
+
+def _duel_warm():
+    time.sleep(3)
+    for _sl in DUELW.slots:      # both duel engines read the game page now, not on the first duel
+        try:
+            DUELW.call({"mode": "stats", "saves": []})
+        except Exception as e:
+            log.warning("duel warm: %s", e)
+threading.Thread(target=_duel_warm, daemon=True).start()
 
 def nft_rate():
     try:
@@ -7307,7 +7462,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(code, json.dumps(obj, ensure_ascii=False, default=_json_default).encode(), "application/json; charset=utf-8", "no-store")
 
     def signed(self):
-        return check_init_data(self.headers.get("X-Init-Data", ""))
+        u, f = check_init_data(self.headers.get("X-Init-Data", ""))
+        if u:
+            _ONLINE[u["id"]] = time.time()     # v384: who has the game open right now (for /stats)
+        return u, f
 
     def body(self, limit):
         try:
@@ -7354,7 +7512,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/gate":
                 return self.send_json(*gate_get(u, f))
             if not gate_pass(u, f):     # v354: the game is shut — only the owner and those he let in
-                return self.send_json(423, {"ok": False, "gate": 1, "reason": "gate"})
+                return self.send_json(423, {"ok": False, "gate": 1, "reason": "ban" if is_banned(u["id"]) else "gate", "ban": 1 if is_banned(u["id"]) else 0})
             if path == "/api/leaderboard/page":
                 return self.send_json(*leaderboard_page(u, urllib.parse.parse_qs(url.query)))
             if path == "/api/leaderboard":
@@ -7513,8 +7671,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(413, {"ok": False})
         if path == "/api/admin/gate":
             return self.send_json(*gate_set(u, body))
+        if path == "/api/admin/ban":
+            return self.send_json(*admin_ban(u, body))
         if not gate_pass(u, f):     # v354: the game is shut — only the owner and those he let in
-            return self.send_json(423, {"ok": False, "gate": 1, "reason": "gate"})
+            return self.send_json(423, {"ok": False, "gate": 1, "reason": "ban" if is_banned(u["id"]) else "gate", "ban": 1 if is_banned(u["id"]) else 0})
         routes = {
             "/api/score": lambda: submit_score(u, body),
             "/api/hello": lambda: hello(u, f, is_new, body),
@@ -8066,6 +8226,16 @@ CLS_RU = {"knight": "Рыцарь", "gunner": "Стрелок", "necro": "Нек
           "samurai": "Самурай", "duelist": "Дуэлянт", "berserker": "Берсерк", "ranger": "Следопыт", "paladin": "Паладин", "monk": "Монах",
           "shaman": "Шаман", "orc": "Орк", "vampire": "Вампир", "executioner": "Палач", "fairy": "Фея", "pistoleer": "Пистольер", "candle": "Свечник"}
 
+_ONLINE = {}       # v384: uid -> the time of his last request. An open game asks the server every few seconds.
+
+def online_now(sec=120):
+    """How many have the game open: a request within the last «sec» seconds. Old entries are dropped as it counts."""
+    now = time.time()
+    for k, t in list(_ONLINE.items()):
+        if now - t > 3600:
+            _ONLINE.pop(k, None)
+    return sum(1 for t in list(_ONLINE.values()) if now - t <= sec)
+
 def stats_command(msg):
     """/статистика (or /stats) in a private chat with the bot, admins only: mini-app totals and who is where.
     "/статистика все" lists everybody, otherwise the 50 seen most recently."""
@@ -8099,12 +8269,13 @@ def stats_command(msg):
     if not full and WEBAPP_URL:
         # v193: a short line and a button; everything else lives on the statistics page
         return tg("sendMessage", chat_id=chat, parse_mode="HTML",
-                  text=(f"🎮 <b>Статистика мини-аппа</b>\nИгроков: <b>{total}</b> · за сутки: <b>{d1}</b> · за неделю: <b>{d7}</b>\n"
+                  text=(f"🎮 <b>Статистика мини-аппа</b>\n🟢 Онлайн сейчас: <b>{online_now(120)}</b> · за 15 мин: <b>{online_now(900)}</b> · за час: <b>{online_now(3600)}</b>\n"
+                        f"Игроков: <b>{total}</b> · за сутки: <b>{d1}</b> · за неделю: <b>{d7}</b>\n"
                         f"Личные сообщения доступны: <b>{can_pm}</b>\n"
                         f"Графики, стены, классы и звёзды — на странице."),
                   reply_markup={"inline_keyboard": [[{"text": "📊 Открыть статистику", "web_app": {"url": WEBAPP_URL + "stats"}}],
                                                     [{"text": "Список текстом", "callback_data": "stats_all"}]]})
-    head = (f"🎮 Статистика мини-аппа\n\nВсего игроков: {total}\nХоть раз прошли этаж: {played}\n"
+    head = (f"🎮 Статистика мини-аппа\n\n🟢 Онлайн сейчас: {online_now(120)} · за 15 мин: {online_now(900)} · за час: {online_now(3600)}\nВсего игроков: {total}\nХоть раз прошли этаж: {played}\n"
             f"Заходили за сутки: {d1}\nЗаходили за неделю: {d7}\nЛичные сообщения доступны: {can_pm}\n{nft_ln}\n\n"
             + ("Все игроки" if full else f"Последние {min(50, total)} по времени входа") + " (этаж · ур. · вход):")
     lines = []
