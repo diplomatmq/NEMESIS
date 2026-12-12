@@ -3,17 +3,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#0b0911">
-<script src="tg.js"></script>
 <script>window.Telegram&&window.Telegram.WebApp||document.write('<script src="https://telegram.org/js/telegram-web-app.js"><\/script>')</script>
 <script>
-/* Telegram Mini App bridge, last resort. Normally Telegram's own SDK (tg.js on our server, or telegram.org) provides
-   window.Telegram.WebApp. If neither loaded (the SDK site blocked or too slow), Telegram still hands the sign-in data in the
+/* Telegram Mini App bridge, last resort. Normally Telegram's own SDK (telegram.org) provides
+   window.Telegram.WebApp. If it did not load (the SDK site blocked or too slow), Telegram still hands the sign-in data in the
    page address (#tgWebAppData=...): this small bridge reads it and talks to the app the same way the SDK does,
    so the cloud save, the leaderboard, duels and raids keep working. */
 (function(){
-  if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) return;
+  /* v385 SECURITY: once the sign-in data has been read, drop it from the address bar — otherwise the signed token
+     stays in the WebView history and ends up in screenshots. Cleared on both paths: the SDK's and this bridge's. */
+  function clearHash(){ try { if ((location.hash || '').indexOf('tgWebAppData') >= 0) history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
+  if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) { clearHash(); return; }
   var h = {}; try { (location.hash || '').slice(1).split('&').forEach(function(p){ var i = p.indexOf('='); if (i > 0) h[decodeURIComponent(p.slice(0, i))] = decodeURIComponent(p.slice(i + 1)); }); } catch (e) {}
   if (!h.tgWebAppData) return;
+  clearHash();
   var data = h.tgWebAppData, unsafe = {};
   try { data.split('&').forEach(function(p){ var i = p.indexOf('='); if (i < 0) return; var k = decodeURIComponent(p.slice(0, i)), v = decodeURIComponent(p.slice(i + 1).replace(/\+/g, ' '));
     if (k === 'user' || k === 'receiver' || k === 'chat') { try { v = JSON.parse(v); } catch (e) {} } unsafe[k] = v; }); } catch (e) {}
@@ -44,7 +47,7 @@
     setBottomBarColor: function(c){ post('web_app_set_bottom_bar_color', { color: c }); },
     disableVerticalSwipes: function(){ post('web_app_setup_swipe_behavior', { allow_vertical_swipe: false }); },
     enableClosingConfirmation: function(){ post('web_app_setup_closing_behavior', { need_confirmation: true }); },
-    openTelegramLink: function(u){ var m = /^https?:\/\/t\.me(\/.*)$/.exec(u); if (m) post('web_app_open_tg_link', { path_full: m[1] }); else location.href = u; },
+    openTelegramLink: function(u){ var m = /^https?:\/\/t\.me(\/.*)$/.exec(u); if (m) post('web_app_open_tg_link', { path_full: m[1] }); else if (/^https:\/\//i.test(u)) location.href = u; },
     openLink: function(u){ post('web_app_open_link', { url: u }); },
     switchInlineQuery: function(q, types){ post('web_app_switch_inline_query', { query: q || '', chat_types: types || [] }); },
     shareMessage: function(id, cb){ wait('prepared_message', cb); post('web_app_send_prepared_message', { id: id }); },
@@ -68,7 +71,7 @@
     else if (t === 'write_access_requested') { var c2 = once.write_access_requested; once.write_access_requested = null; if (c2) c2(d && d.status === 'allowed'); }
     else if (t === 'viewport_changed' && d) { W.viewportHeight = d.height; fire('viewportChanged', d); }
   }
-  window.addEventListener('message', function(ev){ try { var m = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data; if (m && m.eventType) receive(m.eventType, m.eventData); } catch (e) {} });
+  window.addEventListener('message', function(ev){ if (ev.source !== window.parent) return; try { var m = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data; if (m && m.eventType) receive(m.eventType, m.eventData); } catch (e) {} });
   window.Telegram = { WebApp: W, WebView: { receiveEvent: receive, postEvent: post } };
   window.TelegramGameProxy = { receiveEvent: receive };
   window.EMBER_TG_SHIM = 1;
@@ -3221,7 +3224,7 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
       document.body.appendChild(d);};document.body?put():addEventListener('DOMContentLoaded',put);
     const poll=()=>setTimeout(async()=>{const j=await ask();if(j&&j.ok)location.reload();else poll();},20000);poll();};
   window.fetch=async(...a)=>{const r=await f0(...a);if(r.status===423){try{const u=String(a[0]&&a[0].url||a[0]);if(u.indexOf('/api/')>=0)r.clone().json().then(j=>window.__gateShut(!!(j&&j.ban)),()=>window.__gateShut());}catch(e){}}return r;};
-  if(W&&W.initData)ask().then(j=>{if(j&&j.ok===false)window.__gateShut(!!j.banned);});})();
+  if(W&&W.initData)ask().then(j=>{if(j){if(typeof j.admin!=='undefined')window.__EMBER_ADMIN=!!j.admin;if(j.ok===false)window.__gateShut(!!j.banned);}});})();
 window.EmberNet=(()=>{
   const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.initData?W:null;
   const API=(window.EMBER_API||'/api').replace(/\/$/,'');
@@ -3346,7 +3349,7 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   /* one device at a time: this device's id (kept) and this launch's id (new every start) */
   N.dev=(()=>{try{let d=localStorage.getItem('ember.dev');if(!d){d=Math.random().toString(36).slice(2,10)+Date.now().toString(36);localStorage.setItem('ember.dev',d);}return d;}catch(e){return 'x'+Math.random().toString(36).slice(2,10);}})();
   N.sid=Math.random().toString(36).slice(2,10)+Date.now().toString(36);
-  N.saveGet=()=>tg?call('/save?dev='+N.dev+'&sid='+N.sid):Promise.resolve(null);
+  N.saveGet=()=>tg?call('/save?dev='+N.dev+'&sid='+N.sid).then(r=>{if(r&&typeof r.admin!=='undefined')window.__EMBER_ADMIN=!!r.admin;return r;}):Promise.resolve(null);
   N.ping=()=>tg?call('/session/ping',{sid:N.sid,dev:N.dev}):Promise.resolve(null);
   N.savePut=(data,keep)=>{if(!tg)return Promise.resolve(null);return fetch(API+'/save',{method:'POST',keepalive:!!keep,headers:{'Content-Type':'application/json','X-Init-Data':tg.initData},body:JSON.stringify(Object.assign({},data,{sid:N.sid,dev:N.dev}))}).then(r=>r.ok?r.json():null).catch(()=>null);};
   N.raidHit=(dmg,room)=>call('/raid/hit',{ci:N.chat(),dmg,room});
@@ -13405,8 +13408,8 @@ function desktopFit(){const W=innerWidth,H=innerHeight,b=document.body,fine=matc
   if(typeof resize==='function')requestAnimationFrame(()=>resize(true));}
 addEventListener('resize',desktopFit);
 /* the owner sees the debug menu in Telegram too, and can post a short line for every player */
-const ADMIN_IDS=[678418106];
-function isAdmin(){const W=window.Telegram&&window.Telegram.WebApp,u=W&&W.initDataUnsafe&&W.initDataUnsafe.user;return !!(u&&ADMIN_IDS.includes(+u.id));}
+/* v385 SECURITY: the flag comes from the server (it checks the signed launch data); the id is no longer in the bundle */
+function isAdmin(){return window.__EMBER_ADMIN===true;}
 const NOTICE_API=(window.EMBER_API||'/api').replace(/\/$/,'');
 let noticeText='',CLS_LOCK=false;   // v317: the owner shut class changes (end-of-season «best of each class»)
 async function noticePoll(){giftTake();try{const r=await fetch(NOTICE_API+'/notice',{cache:'no-store'});if(r.ok){const d=await r.json();noticeText=d.text||'';if(d.rest!=null)setRestMs(d.rest*1000);CLS_LOCK=!!d.cls_lock;showNotice();}}catch(e){}}
@@ -13494,7 +13497,7 @@ function tgGate(){const bot=window.EMBER_BOT||'',url=bot?`https://t.me/${bot}/${
   const st=document.createElement('style');st.textContent=`html,body{background:#0b0910!important;margin:0;height:100%;overflow:hidden}#tgGate{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:#0b0910;color:#efe6d6;font-family:inherit;text-align:center;padding:16px}
   .tgg{max-width:360px;display:flex;flex-direction:column;align-items:center;gap:14px}.tgg img{width:auto;max-width:100%;max-height:58vh;border-radius:6px;opacity:.9;image-rendering:pixelated}.tgg h1{margin:0;font:28px var(--f-disp,monospace);letter-spacing:2px;color:#ffc04a}.tgg p{margin:0;opacity:.85;font:15px var(--f-ui,sans-serif)}.tgg .go{display:inline-block;text-decoration:none;padding:14px 26px;background:#e8762c;color:#1a0f08;font:16px var(--f-disp,monospace);box-shadow:inset 0 -4px 0 #a84a14,0 0 0 3px #1a0f08}.tgg small{opacity:.55;font:13px var(--f-ui,sans-serif)}`;
   document.head.appendChild(st);document.body.replaceChildren(d);}
-const DEV_HOST=location.protocol==='file:'||/^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|\[::1\])/.test(location.hostname)||/(^|\.)(claudeusercontent\.com|claude\.ai|claudemcpcontent\.com)$/.test(location.hostname);  // v281: the Claude preview page is a dev host too
+const DEV_HOST=location.protocol==='file:'||/^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|\[::1\])/.test(location.hostname);  // v385: the Claude preview hosts are gone — prod is only ebashnya.win and Telegram
 const TG_OK=!!(window.Telegram&&Telegram.WebApp&&Telegram.WebApp.initData);
 /* ===== МАССОВАЯ БОЙНЯ: the battle simulation. The same text runs in the game and on the server (mb_engine.js, Node).
    MBCore(L) needs L.mulberry32 and L.CLASSES (range, proj). Nothing here draws. ===== */

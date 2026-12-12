@@ -268,8 +268,8 @@ def submit_score(user, body):
     wins, kills, bosses = as_int(body.get("wins")), as_int(body.get("kills")), as_int(body.get("bosses"))
     cls = str(body.get("cls", ""))[:20]
     with db_lock:
-        row = db.execute("SELECT room, first_seen FROM players WHERE id=?", (user["id"],)).fetchone()
-        prev_room, first_seen = row if row else (0, now)
+        row = db.execute("SELECT room, first_seen, level, wins, kills, bosses FROM players WHERE id=?", (user["id"],)).fetchone()
+        prev_room, first_seen, p_lvl, p_win, p_kil, p_bos = row if row else (0, now, 1, 0, 0, 0)
         reason = None
         # every room needs a won fight, a boss every tenth room, and real time between rooms
         sv = _save_of(user["id"])
@@ -284,6 +284,10 @@ def submit_score(user, body):
         if reason:
             log.warning("score refused for %s: room %s (prev %s): %s", user["id"], room, prev_room, reason)
             return 422, {"ok": False, "reason": reason}
+        # v385 W2: the tower's counters only ever go up — a client that reports a smaller number (an old copy, a reinstall)
+        # cannot lower the record that is already there.
+        level = max(level, p_lvl or 1)
+        wins, kills, bosses = max(wins, p_win or 0), max(kills, p_kil or 0), max(bosses, p_bos or 0)
         best = max(room, prev_room)
         reached = now if room > prev_room else None
         db.execute("""UPDATE players SET name=?, username=?, cls=?, room=?, level=?, kills=?, bosses=?, wins=?, updated=?,
@@ -1185,9 +1189,9 @@ def gate_get(u, fields):
         closed = gate_closed()
         if u["id"] not in ADMIN_IDS:
             if is_banned(u["id"]):
-                return 200, {"closed": True, "ok": False, "banned": True}
-            return 200, {"closed": closed, "ok": ok}
-        return 200, {"closed": closed, "ok": True, "list": _gate_list(), "link": app_link("gt_" + _gate_token()), "bans": ban_list()}
+                return 200, {"closed": True, "ok": False, "banned": True, "admin": 0}
+            return 200, {"closed": closed, "ok": ok, "admin": 0}
+        return 200, {"closed": closed, "ok": True, "admin": 1, "list": _gate_list(), "link": app_link("gt_" + _gate_token()), "bans": ban_list()}
 
 def gate_set(u, body):
     """the owner's switch and his list: {on} | {add: id or hero name} | {del: id} | {newlink: 1}"""
@@ -1422,6 +1426,7 @@ def save_get(user, q=None):
         last_dev = _kv_get(f"sdev:{user['id']}", "") or ""
     out = {"wipe": w} if w else {}
     out["dev"] = last_dev
+    out["admin"] = 1 if user["id"] in ADMIN_IDS else 0   # v385: the client trusts the server's flag, not a list in the bundle
     if not r:
         return 200, out
     try:
@@ -1474,6 +1479,12 @@ def wipe_player(uid):
     ts = time.time() * 1000
     with db_lock:
         db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (f"wipe:{uid}", str(ts)))
+        # v385 W2: the generation floor remembers the wipe in its own key, so it holds even if the wipe mark is later cleaned
+        try:
+            _prev = float(_kv_get(f"sgen:{uid}", "0") or 0)
+        except (TypeError, ValueError):
+            _prev = 0
+        _kv_set(f"sgen:{uid}", str(int(max(_prev, ts))))
         db.execute(f"UPDATE players SET {_WIPE_COLS} WHERE id=?", (uid,))
         db.execute("DELETE FROM saves WHERE uid=?", (uid,))
         db.execute("DELETE FROM kv WHERE k LIKE ?", (f"qb:{uid}:%",))
@@ -1973,6 +1984,66 @@ def _save_gen(d):
     except Exception:
         return 0
 
+def _looks_restarted(new, old_raw):
+    """v385 W2: a real «Новая игра» returns to the very first floor. A hero behind a newer generation that is NOT back at
+    the start is the old progress with a fresh number — exactly the wipe detour this closes."""
+    try:
+        old = json.loads(old_raw) if isinstance(old_raw, str) else (old_raw or {})
+    except ValueError:
+        old = {}
+    if not old:
+        return True
+    return as_int(new.get("maxCleared"), 0, 10**7) <= 1
+
+def _w2_on():
+    """v385 W2: the two new generation refusals start in shadow — they only write to the log. Once the log shows no
+    honest player among them, the owner makes them hard with kv «w2:on» = 1. Until then a wrong guess can never lock
+    an honest player out of his save."""
+    return _kv_get("w2:on", "0") == "1"
+
+def _w2_backfill():
+    """v385 W2: one-time, at start-up. The tower's record (players) and the phone's hero (saves) are written by two
+    different endpoints and can drift apart. Before anything starts reading the record, take the maximum of both, so the
+    switch can never drop a player's floors. It only ever raises; a kv flag keeps it a single run. Pages of uids keep the
+    memory flat on a big base."""
+    if _kv_get("w2:backfilled", ""):
+        return
+    t0, n, last = time.time(), 0, 0
+    try:
+        while True:
+            with db_lock:
+                batch = db.execute("SELECT uid, data FROM saves WHERE uid>? ORDER BY uid LIMIT 200", (last,)).fetchall()
+                for uid, raw in batch:
+                    last = uid
+                    try:
+                        sv = json.loads(raw) if isinstance(raw, str) else {}
+                    except ValueError:
+                        continue
+                    if not isinstance(sv, dict):
+                        continue
+                    st = sv.get("st") if isinstance(sv.get("st"), dict) else {}
+                    room, lvl = as_int(sv.get("maxCleared"), 0, 10**7), as_int(sv.get("level"), 1, 10000)
+                    win, kil, bos = (as_int(st.get("wins"), 0, 10**9), as_int(st.get("kills"), 0, 10**9),
+                                     as_int(st.get("bosses"), 0, 10**9))
+                    row = db.execute("SELECT room, level, wins, kills, bosses FROM players WHERE id=?", (uid,)).fetchone()
+                    if not row:
+                        continue
+                    nr, nl = max(row[0] or 0, room), max(row[1] or 1, lvl)
+                    nw, nk, nb = max(row[2] or 0, win), max(row[3] or 0, kil), max(row[4] or 0, bos)
+                    if (nr, nl, nw, nk, nb) != (row[0] or 0, row[1] or 0, row[2] or 0, row[3] or 0, row[4] or 0):
+                        db.execute("UPDATE players SET room=?, level=?, wins=?, kills=?, bosses=? WHERE id=?",
+                                   (nr, nl, nw, nk, nb, uid))
+                        n += 1
+                db.commit()
+            if not batch:
+                break
+        with db_lock:
+            _kv_set("w2:backfilled", str(int(time.time())))
+            db.commit()
+        log.info("w2 backfill: %s players raised to their own maximum in %.1fs", n, time.time() - t0)
+    except Exception as e:
+        log.warning("w2 backfill: %s", e)
+
 def _restart_hero(uid, new, old_raw):
     """A «Новая игра»: the tower records follow the new hero (the leaderboard and the podium drop the old floor),
     and today's quests keep the fights already won today. Caller holds db_lock."""
@@ -2203,6 +2274,8 @@ def save_put(user, body):
     data = body.get("save")
     if not isinstance(data, dict):
         return 400, {"ok": False}
+    # v385 SECURITY: the owner is always the account the signed Telegram launch data names — a value in the body is ignored
+    data["owner"] = user["id"]
     raw = json.dumps(data, ensure_ascii=False)
     try:
         score = float(body.get("score") or 0)
@@ -2220,10 +2293,29 @@ def save_put(user, body):
         gen = _save_gen(data)
         cur_gen = _save_gen(cur[2]) if cur else 0
         w = _wipe_of(user["id"])
+        # v385 W2: the generation the server already accepted also lives in its own key, so deleting the save on a wipe
+        # cannot lose it — a phone that kept the old hero can no longer slip back in through a fresh number.
+        try:
+            saved_gen = float(_kv_get(f"sgen:{user['id']}", "0") or 0)
+        except (TypeError, ValueError):
+            saved_gen = 0
+        base_gen = max(cur_gen, saved_gen, w)
+        lowered = bool(base_gen and gen < base_gen)
+        # v385 W2: a newer generation means a «Новая игра»; it is accepted only when the hero truly starts over,
+        # otherwise it is the old progress with a bumped number, which is exactly how a wipe used to be dodged.
+        jumped = bool(cur and gen > base_gen and not _looks_restarted(data, cur[2]))
         if w and gen < w:
             return 200, {"ok": 0, "wipe": w}
-        if cur and gen < cur_gen:
-            return 200, {"ok": 0, "score": cur[0], "gen": cur_gen}
+        # v385 W2: both refusals start in shadow — they only write to the log until the owner sets kv «w2:on» (see _w2_on).
+        if lowered:
+            if _w2_on():
+                return 200, {"ok": 0, "score": cur[0] if cur else 0, "gen": base_gen}
+            log.warning("gen lower (only noted) for %s: %s < %s", user["id"], gen, base_gen)
+        elif jumped:
+            if _w2_on():
+                log.warning("gen jump refused for %s: %s > %s without a restart", user["id"], gen, base_gen)
+                return 200, {"ok": 0, "score": cur[0], "gen": base_gen}
+            log.warning("gen jump (only noted) for %s: %s > %s without a restart", user["id"], gen, base_gen)
         if cur and gen == cur_gen and (cur[0] > score or (cur[0] == score and cur[1] > ts)):
             return 200, {"ok": 0, "score": cur[0]}
         bad = _save_impossible(data)
@@ -2258,8 +2350,26 @@ def save_put(user, body):
                     db.commit()
                     ac_enqueue(user["id"], time.time())
                     return 200, {"ok": 0, "bad": fast, "stuck": 0}
-        if cur and gen > cur_gen:
+        restarted = bool(cur and gen > cur_gen and not lowered and not jumped)
+        if restarted:
             _restart_hero(user["id"], data, cur[2])
+        elif cur:
+            # v385 W2: a hero can never lose floors, wins or kills the tower already recorded. A phone that kept an old
+            # copy, a lost write or a cheat that sent a smaller number gets them back — nobody slips to the first floor.
+            row = db.execute("SELECT room, level, wins, kills, bosses FROM players WHERE id=?", (user["id"],)).fetchone()
+            if row:
+                st = data.get("st")
+                if not isinstance(st, dict):
+                    st = data["st"] = {}
+                mr = max(as_int(data.get("maxCleared"), 0, 10**7), row[0] or 0)
+                ml = max(as_int(data.get("level"), 1, 10000), row[1] or 1)
+                mw = max(as_int(st.get("wins"), 0, 10**9), row[2] or 0)
+                mk = max(as_int(st.get("kills"), 0, 10**9), row[3] or 0)
+                mb = max(as_int(st.get("bosses"), 0, 10**9), row[4] or 0)
+                if (mr, ml, mw, mk, mb) != (data.get("maxCleared"), data.get("level"), st.get("wins"), st.get("kills"), st.get("bosses")):
+                    data["maxCleared"], data["level"] = mr, ml
+                    st["wins"], st["kills"], st["bosses"] = mw, mk, mb
+                    raw = json.dumps(data, ensure_ascii=False)
         db.execute("INSERT OR REPLACE INTO saves(uid, data, score, ts) VALUES(?,?,?,?)", (user["id"], raw, score, ts))
         # v222: the top shows the class the hero plays now — a class change without a new record used to leave the old one there
         nc = str(data.get("cls") or "")
@@ -2269,6 +2379,8 @@ def save_put(user, body):
                 db.execute("UPDATE players SET cls=? WHERE id=?", (CLS_RU[nc], user["id"]))
         if dev:
             _kv_set(f"sdev:{user['id']}", dev)       # which device wrote last: another device starting up takes this save as it is
+        if gen:
+            _kv_set(f"sgen:{user['id']}", str(int(gen)))   # v385 W2: the generation floor, kept outside the save
         if sid:
             db.execute("UPDATE sessions SET ts=? WHERE uid=? AND sid=?", (time.time(), user["id"], sid))
         if not cur:
@@ -5763,6 +5875,10 @@ def _kv_set(k, v):
 with db_lock:
     _bans()                      # the ban list in memory before the first request
 
+# v385 W2: align the tower's record with the saves once, in the background, so the switch to a server-kept record can
+# never drop anyone's floors. Also at import, for the same reason as the ban list above.
+threading.Thread(target=_w2_backfill, daemon=True).start()
+
 def _duel_warm():
     time.sleep(3)
     for _sl in DUELW.slots:      # both duel engines read the game page now, not on the first duel
@@ -7398,6 +7514,31 @@ def _json_default(o):
 class Handler(BaseHTTPRequestHandler):
     server_version = "Emberspire"
 
+    # v385 SECURITY: one place adds the browser-side protections to every answer (pages, JSON, pictures, media).
+    # The CSP keeps 'unsafe-inline' because the page carries its scripts and styles inline; images may come from any
+    # https host (NFT previews from fragment.com); frame-ancestors names the Telegram web clients, which show Mini
+    # Apps inside an iframe. X-Frame-Options cannot list origins, so a DENY/SAMEORIGIN there would break the app on
+    # web.telegram.org — it is left out on purpose and the CSP frame-ancestors covers clickjacking instead.
+    SECURITY_HEADERS = (
+        ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        ("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()"),
+        ("Content-Security-Policy",
+         "default-src 'self'; "
+         "script-src 'self' 'unsafe-inline' https://telegram.org https://*.telegram.org; "
+         "style-src 'self' 'unsafe-inline'; "
+         "img-src 'self' data: blob: https:; "
+         "media-src 'self' data: blob:; font-src 'self' data:; "
+         "connect-src 'self'; frame-ancestors 'self' https://*.telegram.org https://telegram.org https://*.t.me; "
+         "base-uri 'none'; form-action 'none'; object-src 'none'"),
+    )
+
+    def end_headers(self):
+        for k, v in self.SECURITY_HEADERS:
+            self.send_header(k, v)
+        BaseHTTPRequestHandler.end_headers(self)
+
     def log_message(self, fmt, *args):
         pass
 
@@ -7492,6 +7633,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "public, max-age=604800")
         self.end_headers()
         self.wfile.write(data)
+
+    def _method_not_allowed(self):
+        # v385: a clear answer instead of the base class' 501 HTML page for the methods we don't serve
+        return self.send_json(405, {"ok": False, "reason": "method not allowed"})
+
+    do_OPTIONS = do_PUT = do_DELETE = do_PATCH = _method_not_allowed
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
