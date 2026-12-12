@@ -2040,11 +2040,16 @@ const Logic = (() => {
      and the classes drifted 23× apart by floor 10 000. Total strength (health × damage) stays about the same, the climb gets steadily harder. */
   const DEEP=(typeof globalThis!=='undefined'&&globalThis.__DEEP)||{from:300,len:150,atk:1.0,hp:2.2};   // ×2 damage, ×3.2 health at full (by ~600)
   /* v346: the six lords were up to 3× apart past floor 1000 (the melee ones hit like walls): past 500 each is brought toward the middle, in full by 1000 */
-  const LORD_K={lich:1.35,princess:1.15,abyss:1.19,spiderq:0.76,minotaur:0.92,firelord:0.79,explrz:1,gslime:1.2,pepe:1,bspider:1,beye:0.95,worm:1.8,spirit:1};   // v364: by lords13.js — eye, worm and spirit were far too easy at 1   // product ≈ 1: bosses as a whole stay as hard
+  const LORD_K={lich:1.35,princess:1.15,abyss:0.95,spiderq:0.76,minotaur:0.82,firelord:0.79,explrz:1,gslime:1.2,pepe:1,bspider:1,beye:0.95,worm:0.8,spirit:1};   // v382 (aud/lordsall.js, new classes): worm 1.8→0.8 (on 1000 he was 5× harder than the floors around), abyss 1.19→0.95, minotaur 0.92→0.82   // v364: by lords13.js — eye, worm and spirit were far too easy at 1   // product ≈ 1: bosses as a whole stay as hard
   /* v368: the new lords now come early in the round, and on low floors their skills hit harder than the old lords' did there —
      LORD_E softens (or, for the first lord, firms) them on low floors, fading out by floor 1000 (balance: lords3.js floor by floor) */
-  const LORD_E={gslime:1.3,pepe:0.38,worm:0.63,bspider:0.22,spirit:0.47};
-  const lordK=(bt,room)=>(1+((LORD_K[bt]||1)-1)*Math.min(1,Math.max(0,(room-500)/500)))*(1+((LORD_E[bt]||1)-1)*Math.max(0,Math.min(1,1-(room-50)/950)));
+  const LORD_E={gslime:1.3,pepe:0.8,worm:0.63,bspider:0.22,spirit:0.47,beye:0.8};   // v382: pepe 0.38→0.8 (on 150 he was easier than the floors before him), beye 0.8 (250 a step too hard)
+  /* v383 (owner: a boss should be won ~70% of the time, lost ~30%): measured by aud/lordwr.js — a climber just strong enough to win
+     9 of 10 ordinary rooms before the boss (5 new classes × 2 paths, ordinary gear) — and scaled every boss to 70% for him.
+     First round (≤650): each lord's own factor; later: one curve for all (×1 → ×0.50 by floor 1000 → ×0.44 from 1650) × the lord's own. */
+  const LORD70_1={"gslime":0.32,"spiderq":0.79,"pepe":0.84,"minotaur":0.57,"beye":0.59,"firelord":0.62,"worm":0.8,"lich":0.74,"bspider":1.07,"princess":0.92,"spirit":1.2,"abyss":1.09,"explrz":0.44},LORD70_P={"gslime":0.57,"spiderq":1.05,"pepe":0.74,"minotaur":1.0,"beye":0.84,"firelord":1.14,"worm":1.0,"lich":1.13,"bspider":0.84,"princess":1.02,"spirit":0.99,"abyss":1.21,"explrz":0.79};
+  const lord70=(bt,room)=>room<700?(LORD70_1[bt]||1):(room<=1000?1+(0.499-1)*(room-500)/500:room<=1650?0.499+(0.44-0.499)*(room-1000)/650:0.44)*(LORD70_P[bt]||1);
+  const lordK=(bt,room)=>lord70(bt,room)*(1+((LORD_K[bt]||1)-1)*Math.min(1,Math.max(0,(room-500)/500)))*(1+((LORD_E[bt]||1)-1)*Math.max(0,Math.min(1,1-(room-50)/950)));
   function deepK(r){if(r<DEEP.from)return {hp:1,atk:1};const k=1-Math.exp(-(r-DEEP.from)/DEEP.len);return {hp:1+DEEP.hp*k,atk:1+DEEP.atk*k};}
   function roomSpawns(room,opts){
     opts=opts||{};
@@ -2895,6 +2900,9 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
      (four shamans finished in 42 s, the others in 65–145). GR_CK[cls] = [health the hero brings to the boss, the copy's blow at him].
      GR_SHARE — the weight of a hero's damage in the reward share (world boss: executioner 1.72, fairy 0.59, shaman 0.66 of the average). */
   const GR_CK={shaman:[2.1,1],fairy:[0.6,1],pistoleer:[1,0.55]};
+  /* v382: the world boss's own class weights (the group boss keeps GR_CK): with only the five new classes in play the fairy and
+     the gunslinger brought far more health to the boss than they could cut down (9 fairies of the boss's level: 0 wins of 5) */
+  const WB_CK={shaman:[2.1,1],fairy:[0.33,1],pistoleer:[0.4,0.35]};
   const GR_SHARE={knight:1.76,mage:1.25,necro:1.06,gladiator:0.83,samurai:0.82,shaman:1.04,executioner:0.43,fairy:1.76,pistoleer:0.81,candle:1.43};   // averaged over levels 60 and 150   // v302: mage/gladiator/knight attack changed — raid share kept as it was
   const DUEL_T=60,DUEL_BIG=1e12,DUEL_HP=4,DUEL_ALLY=0.45,DUEL_SERV_R=90,DUEL_SERV_NEAR=20,DUEL_SERV_K=5; // heroes hit far harder than monsters of their floor: more health makes skills and cooldowns matter
   /* classes are balanced for the tower, not for each other: a duel-only damage factor evens the matchups */
@@ -3125,7 +3133,7 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
      (every 50); a hero may come from 25 levels below the boss to 30 above it. The boss is built for its OWN level, not the
      group's: a weaker hero still deals real damage (every blow is counted), but his own share is small and the boss hits him
      harder; a stronger one carries more. The same halves-and-one-pool fight as the group boss (grStep), up to 10 halves. */
-  const WB_AW=256,WB_AH=232,WB_BY=104,WB_LO=25,WB_HI=30,WB_MIN=8,WB_MAX=10,WB_TK=(typeof globalThis!=='undefined'&&globalThis.__WBTK)||880,WB_TS=30,WB_LVK=0.55;
+  const WB_AW=256,WB_AH=232,WB_BY=104,WB_LO=25,WB_HI=30,WB_MIN=8,WB_MAX=10,WB_TK=(typeof globalThis!=='undefined'&&globalThis.__WBTK)||880,WB_TS=30,WB_LVK=0.15;   // v382: 0.55 → 0.15 — a party below the boss's level no longer faces a boss bigger than its own strength (newcomers lost every time)
   function wbLevels(upTo){const a=[];for(let b=50;b<=upTo;b+=50)a.push(b);return a;}
   function wbFor(lv){return wbLevels(lv+WB_LO+50).filter(b=>lv>=b-WB_LO&&lv<=b+WB_HI);}
   const WB_TYPES=['minotaur','raidboss','abyss','lich','firelord','princess','king','spiderq'];
@@ -3139,9 +3147,9 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
     const lk=lvs.map(l=>Math.max(0.55,Math.min(1.5,Math.pow(Math.max(1,+l||b)/b,WB_LVK))));
     const dps=heroes.map(h=>{const a=Math.max(1,h.atk||1);return a*a/(a+B.def)*(h.aps||1)*(1+Math.min(1,(h.crit||0)/100)*Math.max(0,(h.cdmg||150)/100-1));});
     // health: the group's plain damage over WB_TK seconds, each hero weighed by his level against the boss (weaker → more health)
-    B.hp=Math.round(dps.reduce((x,y,i)=>x+y*((GR_CK[heroes[i].cls]||[1])[0])/lk[i],0)*WB_TK*f*Math.pow(n/8,-0.1));
+    B.hp=Math.round(dps.reduce((x,y,i)=>x+y*((WB_CK[heroes[i].cls]||[1])[0])/lk[i],0)*WB_TK*f*Math.pow(n/8,-0.1)*(b<=50?1.12:b<=100?1.12+0.73*(b-50)/50:Math.min(2.4,1.85+0.0035*(b-100))));   // v383: tuned so a mixed party of the boss's level wins ~3 of 4 and loses now and then (×1.12 at 50, ×1.85 at 100, ×2.2 at 200, up to ×2.4)
     // each copy's blow: his own hero lives about WB_TS seconds in its face (less if he is weaker than the boss, more if stronger)
-    B.atks=heroes.map((h,i)=>{const C=CLASSES[h.cls],rk=C&&C.range>0?GR_RNG:GR_MEL,X=Math.max(1,(h.hp||100)*GR_HP/(WB_TS/f*lk[i])/ab),d=h.def||0;return (X+Math.sqrt(X*X+4*X*d))/2*rk*((GR_CK[h.cls]||[1,1])[1]);});
+    B.atks=heroes.map((h,i)=>{const C=CLASSES[h.cls],rk=C&&C.range>0?GR_RNG:GR_MEL,X=Math.max(1,(h.hp||100)*GR_HP/(WB_TS/f*lk[i])/ab),d=h.def||0;return (X+Math.sqrt(X*X+4*X*d))/2*rk*((WB_CK[h.cls]||[1,1])[1]);});
     const F=heroes.map((h,i)=>grSide(h,i,B,rng)),wait=F.map(()=>rng()*0.4);
     return {rng,F,B,b,eff:b,n,t:0,pool:B.hp,max:B.hp,dmg:F.map(()=>0),done:false,win:false,enr:1,wait,wb:1};}
   function wbFight(heroes,b,seed,lvs){
@@ -8657,7 +8665,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='381';
+const APP_VER='383';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
