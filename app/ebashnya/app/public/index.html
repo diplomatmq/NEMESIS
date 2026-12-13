@@ -1325,6 +1325,9 @@ const Logic = (() => {
     const T=I.targets.find(x=>String(x.t)===String(target==null?'auto':target))||I.targets[0];
     return {bonus:bonus||0,chance:Math.min(0.95,T.ch+(bonus||0)),upCh:T.up1||0,up2:T.up2||0,target:T.t,targets:I.targets,major:I.r,count:I.c,item:FUSE_SPECIAL[T.t]?null:buildFused(items,I,T.rar),cost:I.cost};
   }
+  // v402: samples of what a demonic / infernal / ashen fusion can give (it is random) — for the preview in the forge
+  function fuseSamples(items,target,n){const I=fuseInfo(items);if(!I)return [];const T=I.targets.find(x=>String(x.t)===String(target));if(!T||!FUSE_SPECIAL[T.t])return [];
+    const out=[];for(let k=0;k<n;k++)out.push(buildFused(items,I,T.rar,mulberry32(0x5eed+k*7919),T.t));return out;}
   function fuseRoll(items,rng,uid,target,bonus){
     const I=fuseInfo(items);if(!I)return null;
     const T=I.targets.find(x=>String(x.t)===String(target==null?'auto':target))||I.targets[0];
@@ -3241,7 +3244,7 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
   const raidTryDmg=room=>{const r=Math.max(1,room);return Math.round(curve(r-1,0.24,0.006)*(500+4*r));};
   return {capFx,SIGS,farmQuality,raidTryDmg,mulberry32,clamp,RARITIES,BOSS_TABLE,SHOP_TABLE,SLOTS,SLOT_RU,STAT_ORDER,STAT_INFO,TEMPLATES,TMAP,ENEMIES,
     M_CAP,mUnc,mCap,CLASSES,CLASS_ORDER,CLASS_PICK,SKILLS,SKMAP,classSkills,skillPoints,skillSpent,makeItem,rollRarity,sellPrice,buyPrice,itemScore,itemPower,fmtStat,xpNeed,levelBase,heroStats,grantXp,
-    MEL,KEL,CASTERS,CLASS_TRAIT,PCURVE,pcurve,FQ,normItem,pityK,statLimit,roomProps,roomLayout,fightProps,PATHS,PATH_LV,pathLv,pathOf,LATE_SK,LATE_LV,LATE_REQ,lateCap,lateOf,lateLvl,fxText,modVal,SETS,MODS,CLASS_ALL,dismantle,FORGE_TIERS,forgeCost,forgeItem,UP_MAX,upgradeCost,upgradeItem,downgradeItem,reforgeCost,reforgeItem,enchantCost,enchantItem,lockUnique,shopTable,fusePlan,fuseRoll,dropTable,isEliteFloor,BOSS_LUCK,ELITE_TABLE,
+    fuseSamples,MEL,KEL,CASTERS,CLASS_TRAIT,PCURVE,pcurve,FQ,normItem,pityK,statLimit,roomProps,roomLayout,fightProps,PATHS,PATH_LV,pathLv,pathOf,LATE_SK,LATE_LV,LATE_REQ,lateCap,lateOf,lateLvl,fxText,modVal,SETS,MODS,CLASS_ALL,dismantle,FORGE_TIERS,forgeCost,forgeItem,UP_MAX,upgradeCost,upgradeItem,downgradeItem,reforgeCost,reforgeItem,enchantCost,enchantItem,lockUnique,shopTable,fusePlan,fuseRoll,dropTable,isEliteFloor,BOSS_LUCK,ELITE_TABLE,
     isBossRoom,bossTypeFor,roomMult,hasteOf,HASTE,roomSpawns,roomType,ROOM_TYPES,TYPE_ORDER,rateRoom,budgetFor,createFight,stepFight,rollRewards,RAID_BOSSES,raidRot,duelFight,duelStart,duelStep,duelK,pwK,powerK,grLevels,grFor,grWin,grLo,grHi,grEff,grIsBoss,grRoom,grType,grBoss,grStart,grStep,grFight,grRewards,mbKit,mbRoomsHero,mbRoomsRun,WB_LO,WB_HI,WB_MIN,WB_MAX,WB_AW,WB_AH,wbLevels,wbFor,wbType,wbStart,wbFight,wbRewards,grOff,GR_AW,GR_AH,GR_T,GR_ENR,GR_ENR2,GR_HP,duelHero,duelPower,DUEL_K,DUEL_HP,FLOOR_W,FLOOR_H,HERO_X,HERO_Y};
 })();
 </script>
@@ -8743,7 +8746,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='401';
+const APP_VER='404';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -10226,6 +10229,16 @@ let forgeSlot='armor',forgeSet='',forgeTier=0,fuseSlot='weapon',fuseSel=[],fuseT
 /* v311: the fusion preview says which properties of the items in the crucible will NOT pass into the result */
 function fuseLost(sel,n){const gone=[];const seen=new Set();for(const it of sel)for(const k in it.stats)if(!(k in n.stats)&&!seen.has(k)){seen.add(k);const v=Math.max(...sel.map(i=>i.stats[k]||0)),I=L.STAT_INFO[k];gone.push(`${I?I.label:k} ${I&&I.pct?v+'%':v}`);}
   return gone.length?`<div class="modl" style="color:#e88">Не перейдут: ${gone.join(', ')} — у вещи места для свойств: ${L.statLimit(n)}</div>`:'';}
+/* v402: the demonic / infernal / ashen result is random — show what it can come out as: the power range against the best item put in,
+   a typical result, and what is lost for sure or may be lost (properties, the eternal property) */
+function fuseSpecialPrev(sel,target,SPC){const X=L.fuseSamples(sel,target,40);if(!X.length)return '';   // v403: no stats — only «stronger or not», the result stays a mystery
+  const pw=X.map(i=>L.itemPower(i)).sort((a,b)=>a-b),lo=pw[0],mid=pw[pw.length>>1];
+  const verdict=(ref,what)=>lo>=ref?`<div class="modl" style="color:#7be38a">▲ Точно круче ${what}</div>`:mid>=ref?`<div class="modl" style="color:#f0d060">◆ Скорее всего круче ${what}, но может выйти и слабее</div>`:`<div class="modl" style="color:#e88">▼ Скорее всего выйдет слабее ${what}</div>`;
+  const best=Math.max(...sel.map(i=>L.itemPower(i))),cur=S.inv.find(x=>x.uid===S.eq[sel[0].slot]),inPot=cur&&sel.some(i=>i.uid===cur.uid);
+  return `<div class="loot px fr4 fprev" style="flex-shrink:0;overflow:visible"><div class="icn px px-in fr4"><span style="font-size:22px;color:#ff5a6a">?</span></div><div class="info">
+    <div class="rr dmn">${SPC[0]}</div><p class="note" style="text-align:left;margin:2px 0 4px">${SPC[1]} Что именно выпадет — загадка.</p>
+    ${verdict(best,'лучшей вещи в тигле')}${cur&&!inPot?verdict(L.itemPower(cur),'надетой'):''}
+  </div></div>`;}
 function fuseItems(){fuseSel=fuseSel.filter(u=>S.inv.some(i=>i.uid===u&&i.slot===fuseSlot));return fuseSel.map(u=>S.inv.find(i=>i.uid===u));}
 function fuseHtml(){
   const sel=fuseItems(),P=L.fusePlan(sel,fuseTarget,fuseLuck()),cand=S.inv.filter(i=>i.slot===fuseSlot).sort((a,b)=>b.rarity-a.rarity||b.ilvl-a.ilvl);
@@ -10242,7 +10255,7 @@ function fuseHtml(){
     else{const SPC={demon:['Демоническое оружие','Случайный демонический клинок: свойство стихии, вечное уникальное свойство и чары сразу. Лучшие значения из тигля переходят в него.'],
         infernal:['Инфернальная вещь',`Инфернальный ${L.SLOT_RU[fuseSlot].toLowerCase()} со своим огненным свойством. Лучшие значения из тигля переходят в него.`],
         ashen:['Пепельная вещь','Вещь пепельного сета — сильнейшая в игре, со своим свойством. Шанс очень мал. Лучшие значения из тигля переходят в неё.']}[P.target]||['',''];
-      card=`<div class="loot px fr4 fprev"><div class="info"><div class="rr dmn">${SPC[0]}</div><p class="note" style="text-align:left;margin:4px 0 0">${SPC[1]}</p></div></div>`;}
+      card=`<div class="loot px fr4 fprev"><div class="info"><div class="rr dmn">${SPC[0]}</div><p class="note" style="text-align:left;margin:4px 0 0">${SPC[1]}</p></div></div>`;card=fuseSpecialPrev(sel,P.target,SPC)||card;}
     prev=`<div class="note" style="text-align:left;margin:0">Цель сплава — чем выше цвет, тем ниже шанс:</div><div class="ftgt">${tgt}</div>${card}
       <div class="fodds"><span>Успех <b>${Math.round(P.chance*100)}%</b>${P.bonus?` <i style="color:#7be38a;font-style:normal">(+${Math.round(P.bonus*100)}% за прошлые неудачи такой плавки)</i>`:''}</span>${P.upCh?`<span>+1 цвет <b>${Math.round(P.upCh*100)}%</b></span>`:''}${P.up2?`<span>+2 цвета <b>${Math.round(P.up2*100)}%</b></span>`:''}<span class="bad">Неудача — все вещи пропадут</span></div>`;}
   const can=P&&S.gold>=P.cost.gold;
@@ -13585,7 +13598,10 @@ function start(data){
   setTimeout(()=>{try{mbBoot();}catch(e){}},900);   // v256: a giveaway link from the chat
   requestAnimationFrame(t=>{lastTs=t;requestAnimationFrame(loop);});
   window.__emberNav={closeModal,setTab,modalOpen:()=>!$('modal').hidden};
-  if(location.protocol==='file:'||/^(localhost|127\.0\.0\.1)$/.test(location.hostname))window.__ember={fx:()=>({S,fight:()=>fight,enterRoom,persist}),dz:()=>({duelScene,mbFill,duelCleanup,grWatch,grCleanup,restMs}),art:()=>({itemIcon,UI,lookPortraitWide,myLook,L}),shareCards:()=>({ch:challengeCard(),du:duelCard()}),disc:()=>{const tid=curLook.tid,P=mStaffPx(tid);let r='';const ks=[...P.keys()].map(k=>k.split(',').map(Number));const x0=Math.min(...ks.map(k=>k[0])),x1=Math.max(...ks.map(k=>k[0])),y0=Math.min(...ks.map(k=>k[1])),y1=Math.max(...ks.map(k=>k[1]));for(let y=y0;y<=y1;y++){for(let x=x0;x<=x1;x++)r+=P.has(x+','+y)?'#':'.';r+='\n';}return JSON.stringify({tid,wk:mWK(),disc:mStaffDisc(tid),head:mStaffHead(tid),x0,y0})+'\n'+r;},seq:(cls,kit,hs)=>hs.map(o=>mbAs(cls,()=>{const c=mk(90,84),g0=g;g=ctx2(c);const fk=Object.assign({hitT:0,kind:L.CLASSES[cls].weapon,style:L.CLASSES[cls].style},o);const ps=poseFor(fk,o.t||0);try{drawRig(44,66,fk.face,ps,{t:o.t||0,look:curLook,front:fk.fv>0,glint:0,rig:mbRig(cls,kit),kind:fk.kind});}finally{g=g0;}return c.toDataURL();},kit)),hs:()=>{if(!fight)return '';const h=fight.f.hero;return JSON.stringify({s:h.state,a:+((h.anim||0)/(h.dur||1)).toFixed(2),fv:h.fv,face:h.face,st:h.style,x:Math.round(h.x),y:Math.round(h.y)});},idle:(cls,kit,front,n,dt)=>{const out=[];for(let i=0;i<n;i++){const t=i*(dt||0.05);out.push(mbAs(cls,()=>renderRigImg(front,90,70,mbRig(cls,kit),cls,t),kit).toDataURL());}return out;},mbAtk:(cls,kit)=>{for(const k in MBF)delete MBF[k];const F=mbFrames(cls,kit);return [1,-1].map(fv=>F.atk[fv].concat(F.idle[fv]).map(fr=>fr.c.toDataURL()));},cards:{grCard,duelCard,winnerCard,challengeCard},lookWide:lk=>lookPortraitWide(lk).toDataURL(),grRefresh:()=>grRefresh(),setSeason:v=>{SEASON=v;},setPathView:v=>setPathView(v),starsCall:(k,a)=>starsCall(k,a),setGRM:v=>{GRM=v;grBarUpd();},setSTARS:v=>{STARS=v;},grWatch:v=>grWatch(v),grSection:()=>grSection(),get GRS(){return GRS;},persist:()=>persist(),nftTest:items=>{NFTS=items;nftModal();},nftDrop:n=>nftShowDrop(n),SC,get S(){return S;},get AUTO(){return AUTO;},autoAfter:r=>autoAfter(r),get STARS(){return STARS;},updateFightBtn,setPick:v=>{pickSel=v;},get fight(){return fight;},closeModal,setTab,startFight,testRoom:r=>!!buildRoom(r),enterRoom:r=>enterRoom(r,'progress'),testArt:(lk)=>{const a=sideArt(lk);lookPortrait(lk);return !!a;},modalOpen:()=>!$('modal').hidden,vsTest:(a,b)=>openModal('<div class="sheet px px-gold"><div class="rw-title">VS</div>'+dvsPair(a,b)+'</div>')};
+  if(location.protocol==='file:'||/^(localhost|127\.0\.0\.1)$/.test(location.hostname))window.__ember={mbr:(n,lvl)=>{mbCss();mbClose();{const ov=document.createElement('div');ov.id='mbOv';document.body.appendChild(ov);}MBX.st={};const C=['knight','mage','shaman','fairy','pistoleer','candle','executioner','samurai'],builds=[];for(let i=0;i<n;i++){const c=C[i%C.length];builds.push({cls:c,path:'',skills:mbFill(c,'',{}).skills,kit:'steel'});}
+    const seed=12345,R=L.mbRoomsRun(builds,seed,lvl),N=n,rowsR=R.order.slice(0,-1).map((v,k)=>[k,v,k===N-2?R.order[N-1]:-1,R.rooms[v],R.T[k]]);
+    const ents=builds.map((b,i)=>({i,name:i?'bot'+i:'Я',cls:b.cls,path:b.path,skills:b.skills,kit:b.kit,me:i===0}));let t=-1;
+    mbRoomsView({ents,rows:rowsR,level:lvl,seed,d0:R.d0,fseed:R.fin?R.fin.seed:0,prize:1,started:true,fab:()=>R.fin?[R.fin.a,R.fin.b]:null,clock:dt=>(t+=dt*(window.__mbWarp||1)),opt:{title:'т',prize:1,prizes:[mbPz({t:'gold',n:1})],places:1,rooms:true}});return {T:R.times,rooms:R.rooms};},fx:()=>({S,L,fight:()=>fight,enterRoom,persist,fu:(sl,uids,t)=>{fuseSlot=sl;fuseSel=uids;fuseTarget=t;return fuseHtml();}}),dz:()=>({duelScene,mbFill,duelCleanup,grWatch,grCleanup,restMs}),art:()=>({itemIcon,UI,lookPortraitWide,myLook,L}),shareCards:()=>({ch:challengeCard(),du:duelCard()}),disc:()=>{const tid=curLook.tid,P=mStaffPx(tid);let r='';const ks=[...P.keys()].map(k=>k.split(',').map(Number));const x0=Math.min(...ks.map(k=>k[0])),x1=Math.max(...ks.map(k=>k[0])),y0=Math.min(...ks.map(k=>k[1])),y1=Math.max(...ks.map(k=>k[1]));for(let y=y0;y<=y1;y++){for(let x=x0;x<=x1;x++)r+=P.has(x+','+y)?'#':'.';r+='\n';}return JSON.stringify({tid,wk:mWK(),disc:mStaffDisc(tid),head:mStaffHead(tid),x0,y0})+'\n'+r;},seq:(cls,kit,hs)=>hs.map(o=>mbAs(cls,()=>{const c=mk(90,84),g0=g;g=ctx2(c);const fk=Object.assign({hitT:0,kind:L.CLASSES[cls].weapon,style:L.CLASSES[cls].style},o);const ps=poseFor(fk,o.t||0);try{drawRig(44,66,fk.face,ps,{t:o.t||0,look:curLook,front:fk.fv>0,glint:0,rig:mbRig(cls,kit),kind:fk.kind});}finally{g=g0;}return c.toDataURL();},kit)),hs:()=>{if(!fight)return '';const h=fight.f.hero;return JSON.stringify({s:h.state,a:+((h.anim||0)/(h.dur||1)).toFixed(2),fv:h.fv,face:h.face,st:h.style,x:Math.round(h.x),y:Math.round(h.y)});},idle:(cls,kit,front,n,dt)=>{const out=[];for(let i=0;i<n;i++){const t=i*(dt||0.05);out.push(mbAs(cls,()=>renderRigImg(front,90,70,mbRig(cls,kit),cls,t),kit).toDataURL());}return out;},mbAtk:(cls,kit)=>{for(const k in MBF)delete MBF[k];const F=mbFrames(cls,kit);return [1,-1].map(fv=>F.atk[fv].concat(F.idle[fv]).map(fr=>fr.c.toDataURL()));},cards:{grCard,duelCard,winnerCard,challengeCard},lookWide:lk=>lookPortraitWide(lk).toDataURL(),grRefresh:()=>grRefresh(),setSeason:v=>{SEASON=v;},setPathView:v=>setPathView(v),starsCall:(k,a)=>starsCall(k,a),setGRM:v=>{GRM=v;grBarUpd();},setSTARS:v=>{STARS=v;},grWatch:v=>grWatch(v),grSection:()=>grSection(),get GRS(){return GRS;},persist:()=>persist(),nftTest:items=>{NFTS=items;nftModal();},nftDrop:n=>nftShowDrop(n),SC,get S(){return S;},get AUTO(){return AUTO;},autoAfter:r=>autoAfter(r),get STARS(){return STARS;},updateFightBtn,setPick:v=>{pickSel=v;},get fight(){return fight;},closeModal,setTab,startFight,testRoom:r=>!!buildRoom(r),enterRoom:r=>enterRoom(r,'progress'),testArt:(lk)=>{const a=sideArt(lk);lookPortrait(lk);return !!a;},modalOpen:()=>!$('modal').hidden,vsTest:(a,b)=>openModal('<div class="sheet px px-gold"><div class="rw-title">VS</div>'+dvsPair(a,b)+'</div>')};
   const hot=window.claude&&window.claude.hot;if(hot&&hot.snapshot)hot.snapshot(()=>({save:S}));
 }
 const hot=window.claude&&window.claude.hot;
@@ -14660,7 +14676,8 @@ const MBR_HALL={};function mbRoomsHall(room,boss){if(!KIT_IMG)return null;const 
    build, the same 1/20 s steps as the server — so his monsters really walk up, hit and die, new ones come in the next room,
    and he swings, casts and uses his skills with the tower's own pictures. A dry run first (no drawing, a little per frame)
    gives each fighter's whole time, so his room ends exactly when the server's log says he fell. */
-const MBR_LIVE_MAX=12,MBR_DT=1/20;
+const MBR_LIVE_MAX=12,MBR_DT=1/20,MBR_LIMIT=45;   // v404: MBR_LIMIT — the seconds a room may last (Logic.mbRoomsRun: past it the fighter is out)
+function mbrTimedOut(V,f){const r=V.pre&&V.pre.res[f.i];if(r&&r.to!=null)return r.to;const s=V.live&&V.live.get(f.i);return !!(s&&s.fight&&!s.fight.done&&s.tr>=MBR_LIMIT-0.5&&s.fight.hero.hp>0);}
 function mbrSim(f,lvl,seed){const h=L.mbRoomsHero({cls:f.cls,path:f.path,skills:f.skills,kit:f.kit},lvl);
   return {h,lvl,rng:L.mulberry32((((seed>>>0)^Math.imul(f.i+1,0x9E3779B1))>>>0)||1),w:-1,hp:h.hp,T:0,tr:0,fight:null,room:0,end:false,
     fx:[],pa:[],fl:[],mf:[],mp:[],mfl:[],kf:[],kfl:[],wrap:null,prev:null,hold:0};}
@@ -14687,7 +14704,7 @@ function mbrAs(f,s,fn){mbAs(f.cls,()=>{S.st={kills:0};const r0=MBR_RIG;MBR_RIG=m
 // the dry run: each fighter's whole time, a few fighters per frame
 function mbrPre(V){const P=V.pre;if(P.done||V.V0&&V.V0.rt)return;const t0=performance.now();
   while(performance.now()-t0<6){if(!P.cur){if(P.i>=V.W.N){P.done=true;mbrOrder(V);return;}P.cur=mbrSim(V.W.f[P.i],V.lvl,V.seed);}
-    for(let n=0;n<400;n++)if(!mbrStep(P.cur)){const s=P.cur;P.res[P.i]={Tt:s.T,w:s.w};P.cur=null;P.i++;break;}}}
+    for(let n=0;n<400;n++)if(!mbrStep(P.cur)){const s=P.cur;P.res[P.i]={Tt:s.T,w:s.w,to:!!(s.fight&&!s.fight.done)};P.cur=null;P.i++;break;}}}
 // with every time known, who falls when (the server's own order) — used until its log says so
 function mbrOrder(V){const R=V.pre.res,N=V.W.N,ord=R.map((r,i)=>i).sort((a,b)=>R[a].w-R[b].w||R[a].T-R[b].T||a-b);ord.forEach((i,k)=>{V.W.f[i].kEst=k;});}
 function mbrDie(V,f){if(f.dieAt!=null)return f.dieAt;const N=V.W.N,TL=V.TL;if(f.kEst==null)return null;
@@ -14782,8 +14799,9 @@ function mbRoomsView(cfg){window.__mbBusy=1;
   const step=t=>{W.t=t;
     for(const f of ents){if(f.alive&&f.dieAt!=null&&t>=f.dieAt&&f.k<N-2){f.alive=false;f.deadT=t;W.alive--;
       const a=document.getElementById('mbAl');if(a)a.textContent=W.alive;
-      if(f.me){mbBanner(V,'ТЫ ПАЛ',`Комната ${(f.roomN||0)+1} · место ${N-f.k} из ${N}`,4);}
-      else if(W.alive<=12||Math.random()<0.15)mbFeed(V,`☠️ ${mbEsc(mbAt(f.name))} пал в комнате ${(f.roomN||0)+1} · осталось ${W.alive}`);}}
+      const to=mbrTimedOut(V,f);   // v404: out on the 45-second limit, not killed — say so
+      if(f.me){if(to)mbBanner(V,'⌛ ВРЕМЯ ВЫШЛО',`Не успел зачистить комнату ${(f.roomN||0)+1} за ${MBR_LIMIT} с · место ${N-f.k} из ${N}`,4);else mbBanner(V,'ТЫ ПАЛ',`Комната ${(f.roomN||0)+1} · место ${N-f.k} из ${N}`,4);}
+      else if(W.alive<=12||Math.random()<0.15)mbFeed(V,to?`⌛ ${mbEsc(mbAt(f.name))} не успел в комнате ${(f.roomN||0)+1} · осталось ${W.alive}`:`☠️ ${mbEsc(mbAt(f.name))} пал в комнате ${(f.roomN||0)+1} · осталось ${W.alive}`);}}
     {const d0=cfg.d0!=null?(typeof cfg.d0==='function'?cfg.d0():cfg.d0):null;V.d0=d0;   // v296: the final starts on the battle's clock (real time), not when the count says two
       if(!V.duel&&cfg.fab&&cfg.fab()&&(d0!=null?t>=d0:W.alive===2)){const [a,b]=cfg.fab();mbRoomsDuel(V,cfg,a,b,TL);}}
     if(V.duel)mbRoomsDuelStep(V,t);};
@@ -14833,7 +14851,11 @@ function mbRoomsDraw(V,roomOf,monsOf){const q=V.q,cv=V.cv,W=V.W,t=Math.max(0,W.t
     const R=s&&s.fight?{w:s.w,r:s.room}:roomOf(f,f.alive?t:f.deadT),img=mbRoomsHall(R.r,false);
     if(img)q.drawImage(img,X,Y);else{q.fillStyle='#1a1424';q.fillRect(X,Y,MBR_CW,MBR_CH);}
     const F=mbFrames(f.cls,f.kit,f.path);
-    if(s&&s.fight&&(f.alive||V.time-(f.deadSeen||(f.deadSeen=V.time))<3)){mbrDraw(V,q,f,s,X,Y,T,dtF);if(!f.alive){q.fillStyle='rgba(20,6,10,.45)';q.fillRect(X,Y,MBR_CW,MBR_CH);}}
+    if(s&&s.fight&&(f.alive||V.time-(f.deadSeen||(f.deadSeen=V.time))<3)){mbrDraw(V,q,f,s,X,Y,T,dtF);if(!f.alive){q.fillStyle='rgba(20,6,10,.45)';q.fillRect(X,Y,MBR_CW,MBR_CH);}
+      else if(!s.fight.done&&W.t>0){   // v404: the room's clock — 45 s to clear it, red for the last 10
+        const left=Math.max(0,Math.ceil(MBR_LIMIT-s.tr)),red=left<=10,bx=X+MBR_CW/2-17,by=Y+MBR_CH-15;
+        q.fillStyle='rgba(8,5,12,.72)';q.fillRect(bx,by,34,12);q.fillStyle=red?(Math.floor(V.time*4)%2?'#ff5a6a':'#ffb0b8'):'#cfc6e0';
+        q.font='8px monospace';q.textAlign='center';q.fillText('⌛ '+left,X+MBR_CW/2,by+9);}}
     else if(f.alive){
       // the monsters up by the far wall, the fighter below them — like the tower's own rooms
       const ms=monsOf(R.r);ms.forEach((ty,j)=>{const sp=SPR[ty][0],s=Math.min(1,34/Math.max(sp.w,sp.h)),hit=((T*1.6+f.ph+j*0.27)%1)<0.1,
