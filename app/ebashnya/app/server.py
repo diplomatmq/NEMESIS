@@ -3674,8 +3674,8 @@ def refund_command(msg):
 # ---------------------------------------------------------------- v274: rest skips as a gift
 # Bought with the giver's stars (1 ★ a skip, as in the shop) and put on the friend's account at once. Only stars can be given:
 # free skips (quests, friends, luck) never move between accounts. The friend hears it from the bot and sees it in the game.
-GIFT_MAX_N = 100            # skips in one gift
-GIFT_DAY = 20               # gifts a giver may send in a Moscow day
+GIFT_MAX_N = 300            # skips in one gift
+GIFT_DAY = 150              # gifts a giver may send in a Moscow day
 
 def _gift_row(uid):
     r = db.execute("SELECT id, name, username, cls, level, room FROM players WHERE id=?", (uid,)).fetchone()
@@ -3718,7 +3718,7 @@ def gift_find(user, qs):
     return 200, {"ok": True, "list": out}
 
 def gift_send(user, body):
-    """{to: uid, n: 1..100, note, k}: n skips to a friend for n stars. k (one per press) makes a retry free of a second charge."""
+    """{to: uid, n: 1..300, note, k}: n skips to a friend for n stars. k (one per press) makes a retry free of a second charge."""
     uid, to, n = user["id"], as_int(body.get("to"), 0, 10**15), as_int(body.get("n"), 0, GIFT_MAX_N)
     note = re.sub(r"\s+", " ", str(body.get("note") or "")).strip()[:80]
     k = re.sub(r"[^A-Za-z0-9]", "", str(body.get("k") or ""))[:24]

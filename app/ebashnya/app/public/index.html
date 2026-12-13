@@ -9614,7 +9614,7 @@ function starsModal(){
    the stars are the giver's, the skips land on the friend's account at once, the bot tells him */
 const GIFT={to:null,list:[],q:'',n:10,note:'',busy:0,t:0};
 function giftModal(pre){if(!starsOnline()){toast('Подарки работают, когда игра открыта в Telegram',null);return;}
-  Object.assign(GIFT,{to:pre||null,list:pre?[pre]:[],q:'',n:Math.min(100,Math.max(1,S.skipPick||10)),note:'',busy:0});
+  Object.assign(GIFT,{to:pre||null,list:pre?[pre]:[],q:'',n:Math.min(300,Math.max(1,S.skipPick||10)),note:'',busy:0});
   const st=STARS||{balance:0,skips:0};
   openModal(`<div class="sheet px px-gold skipsheet"><h3>Подарить пропуски</h3>
     <div class="skiphead"><span><img src="${TICKET_ICON}" alt="">Пропусков: <b>${st.skips||0}</b></span><span><img src="${STAR_ICON}" alt="">на счету: <b id="gfBal">${st.balance||0}</b></span></div>
@@ -9622,7 +9622,7 @@ function giftModal(pre){if(!starsOnline()){toast('Подарки работаю�
     <input class="ninput" id="gfQ" placeholder="@ник или имя игрока" autocomplete="off" maxlength="40">
     <p class="note gfhint" id="gfHint">Друзья и с кем были дуэли:</p>
     <ol class="lb giftlist" id="gfL"><li class="note">Загружаю…</li></ol>
-    <div class="skipbuy"><input type="range" id="gfN" min="1" max="100" value="${GIFT.n}"><b id="gfNV">${GIFT.n}</b></div>
+    <div class="skipbuy"><input type="range" id="gfN" min="1" max="300" value="${GIFT.n}"><b id="gfNV">${GIFT.n}</b></div>
     <input class="ninput" id="gfNote" placeholder="Подпись к подарку (необязательно)" maxlength="80">
     <button class="btn ember" id="gfGo">🎁 Подарить</button>
     <p class="note" id="gfTip" style="margin:6px 0 0">Пропуски сразу придут на счёт друга, а бот напишет ему, от кого подарок. Один пропуск — одна звезда.</p>
