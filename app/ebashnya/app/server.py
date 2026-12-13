@@ -260,7 +260,7 @@ def ensure_player(user):
         db.commit()
         return cur.rowcount == 1
 
-def _ref_ping(inviter, friend, need, sk, co, gold=0, dust=0):
+def _ref_ping(inviter, friend, need, sk, co, gold=0, dust=0, hold=False):
     """«Твой друг прошёл 10 этажей»: a bot message with a button straight to the reward."""
     with db_lock:
         pm = db.execute("SELECT can_pm FROM players WHERE id=?", (inviter,)).fetchone()
@@ -270,7 +270,8 @@ def _ref_ping(inviter, friend, need, sk, co, gold=0, dust=0):
     txt = (f"🎉 <b>Твой друг прошёл {need} этажей!</b>\n\n{_E(friend)} растёт — и ты вместе с ним.\n\n"
            f"🎁 Награда: <b>{sk} пропусков отдыха, {co} {'ядро' if co == 1 else 'ядра'}"
            + (f", {gold:,} золота и {dust:,} пыли".replace(",", " ") if gold else "") + "</b>\n\n"
-           f"Забери её: «Мир → Я → Друзья».")
+           + ("⏳ Пока награда за этого друга ждёт проверки анти-чита — заберёшь её в «Мир → Я → Друзья», как только проверка закончится."
+              if hold else "Забери её: «Мир → Я → Друзья»."))   # v397: the message no longer promises what the claim will not give
     def go():
         try:
             tg("sendMessage", chat_id=inviter, text=txt, parse_mode="HTML",
@@ -314,6 +315,7 @@ def submit_score(user, body):
         # an invited friend just passed a reward floor: tell the one who invited them
         rb = db.execute("SELECT ref_by FROM players WHERE id=?", (user["id"],)).fetchone()
         steps = [st for st in REF_STEPS if prev_room < st[0] <= best] if rb and rb[0] else []
+        trusted = _ref_trusted(user["id"]) if steps else True
     # v289: a clan levels up only by tower bosses its members beat on the way up (a new record past a 50th floor; farming
     # does not move players.room). A jump of hundreds of floors at once (a first sync, a moved save) does not count.
     # v290: a deeper boss is worth more — floor/50 (the 1000th floor's boss gives 20)
@@ -326,7 +328,7 @@ def submit_score(user, body):
                 db.commit()
     if steps:   # several stages at once (a fast climb): one message with the last of them and the sum
         _ref_ping(rb[0], display_name(user), steps[-1][0], sum(x[1] for x in steps), sum(x[2] for x in steps),
-                  sum(x[3] for x in steps), sum(x[4] for x in steps))
+                  sum(x[3] for x in steps), sum(x[4] for x in steps), hold=not trusted)
     return 200, {"ok": True, "room": best}
 
 def _cls_aliases(key):
@@ -1421,9 +1423,9 @@ def _session_ok(uid, sid):
 def session_ping(user, body):
     sid = _clean_id(body.get("sid"))
     with db_lock:
-        r = db.execute("SELECT sid FROM sessions WHERE uid=?", (user["id"],)).fetchone()
+        r = db.execute("SELECT sid, dev FROM sessions WHERE uid=?", (user["id"],)).fetchone()
         if r and sid and r[0] != sid:
-            return 200, {"ok": False, "taken": True}
+            return 200, {"ok": False, "taken": True, "dev": r[1] or ""}   # v395: which device holds it — the same phone is told so
         if sid:
             db.execute("INSERT OR REPLACE INTO sessions(uid, sid, dev, ts) VALUES(?,?,?,?)",
                        (user["id"], sid, _clean_id(body.get("dev")), time.time()))
@@ -1915,6 +1917,13 @@ def admin_player(user, qs):
         ac = db.execute("SELECT status, reasons FROM ac_flags WHERE uid=?", (uid,)).fetchone()
         pr = db.execute("SELECT pl.name, pl.username FROM partner_refs r LEFT JOIN players pl ON pl.id=r.partner WHERE r.ref=?", (uid,)).fetchone()
         sv_at = db.execute("SELECT ts FROM saves WHERE uid=?", (uid,)).fetchone()
+        # v398: the names of the players behind «gift-from:<id>» / «gift-to:<id>», so the history reads «Подарок от Вася»
+        gids = {as_int(w.split(":", 1)[1], 0, 10**15) for w, *_r in led if str(w).startswith(("gift-from:", "gift-to:"))}
+        lnames = {}
+        for gid in list(gids)[:200]:
+            r = db.execute("SELECT name, username FROM players WHERE id=?", (gid,)).fetchone()
+            if r:
+                lnames[str(gid)] = (r[0] or "") + (f" @{r[1]}" if r[1] else "")
     paid = [(as_int(n, 0, 10**9), _epoch(t), bool(rf)) for n, t, rf in pays]
     try:
         acr = json.loads(ac[1]) if ac and ac[1] else []
@@ -1926,7 +1935,7 @@ def admin_player(user, qs):
                                    "save": sv, "save_at": (lambda t: t / 1000 if t > 1e11 else t)(_epoch(sv_at[0])) if sv_at else 0,
                                    "paid": {"stars": sum(n for n, t, rf in paid if not rf), "count": sum(1 for n, t, rf in paid if not rf),
                                             "refunded": sum(n for n, t, rf in paid if rf), "last": max([t for n, t, rf in paid] or [0])},
-                                   "ledger": [{"what": w, "delta": as_int(d, -10**12, 10**12), "n": as_int(n, -10**12, 10**12), "times": c} for w, d, n, c in led],
+                                   "ledger": [{"what": w, "delta": as_int(d, -10**12, 10**12), "n": as_int(n, -10**12, 10**12), "times": c} for w, d, n, c in led], "lnames": lnames,
                                    "raid": {"dmg": rd[0] or 0, "best": rd[1] or 0, "hits": rd[2] or 0, "chats": rd[3] or 0},
                                    "ac": {"status": ac[0], "reasons": acr} if ac else None,
                                    "ban": str(uid) in _bans(),
@@ -2302,7 +2311,8 @@ def save_put(user, body):
     sid, dev = _clean_id(body.get("sid")), _clean_id(body.get("dev"))
     with db_lock:
         if not _session_ok(user["id"], sid):
-            return 200, {"ok": 0, "taken": True}
+            _sd = db.execute("SELECT dev FROM sessions WHERE uid=?", (user["id"],)).fetchone()
+            return 200, {"ok": 0, "taken": True, "dev": (_sd[0] if _sd else "") or ""}
         _qbase_all(user["id"])          # today's starting point for the daily quests, taken from the save before it changes
         cur = db.execute("SELECT score, ts, data FROM saves WHERE uid=?", (user["id"],)).fetchone()
         # «Новая игра» starts a new generation of the hero: a newer generation replaces the old save whatever its score,
@@ -3071,6 +3081,7 @@ def ac_admin_set(user, body):
             db.execute("UPDATE players SET flagged=1 WHERE id IN (SELECT uid FROM ac_flags WHERE status='banned')")
         elif act == "clear":
             db.execute("UPDATE ac_flags SET status='cleared', cleared=kinds WHERE uid=?", (uid,))
+            db.execute("DELETE FROM kv WHERE k=?", (f"refused:{uid}",))   # v397: «Оправдать» also lifts the old refused save — his inviter gets the rewards again
             db.execute("UPDATE players SET flagged=0 WHERE id=?", (uid,))
         elif act == "ban":
             # v258: «Скрыть» from a player's card works for anyone, not only for someone the anti-cheat already listed
@@ -5538,6 +5549,7 @@ def _cw_brief(r, cid=None, uid=0):
     if cid:
         v["side"] = 0 if cid == a else 1 if cid == b else -1
     if st == "done" and r[9]:
+        res = {}
         try:
             res = json.loads(r[9])
             v["n"] = [sum(1 for f in res["fighters"] if f[6] == 0), sum(1 for f in res["fighters"] if f[6] == 1)]
@@ -5548,6 +5560,8 @@ def _cw_brief(r, cid=None, uid=0):
             c = db.execute("SELECT reward, claimed FROM cw_claims WHERE pk=?", (f"{uid}:{wid}",)).fetchone()
             if c:
                 v["claim"] = 0 if c[1] else 1
+            elif isinstance(res, dict) and any(isinstance(f, list) and len(f) > 7 and f[7] == uid for f in (res.get("fighters") or [])):
+                v["nopay"] = 1   # v399: he fought, but the day's rewarded battles were already used up
     return v
 
 def cw_list(user):
@@ -5687,15 +5701,19 @@ def cw_answer(user, body):
     with db_lock:
         paid = []
         for i, f in enumerate(fs):
+            # v399: up to CW_PAID_DAY rewarded battles a day per player (was only the first), wins and losses alike.
+            # kv cwday:<uid>:<day> holds how many were paid today (an old value — a battle id — counts as one).
             k = f"cwday:{f['uid']}:{day}"
-            if db.execute("SELECT 1 FROM kv WHERE k=?", (k,)).fetchone():
+            kr = db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+            got = (int(kr[0]) if str(kr[0]).isdigit() and len(str(kr[0])) < 4 else 1) if kr else 0
+            if got >= CW_PAID_DAY:
                 paid.append(None)
                 continue
             rw = dict((res.get("rw") or [{}] * len(fs))[i] or {})
             if f["team"] != win:
                 rw = {"gold": rw.get("gold", 0) // 3, "xp": rw.get("xp", 0) // 3, "dust": rw.get("dust", 0) // 3, "core": max(1, rw.get("core", 0) // 3), "item": None}
             rw["win"] = 1 if f["team"] == win else 0
-            db.execute("INSERT INTO kv(k, v) VALUES(?,?)", (k, wid))
+            db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (k, str(got + 1)))
             db.execute("INSERT INTO cw_claims(pk, uid, war, reward, claimed, ts) VALUES(?,?,?,?,0,?)", (f"{f['uid']}:{wid}", f["uid"], wid, json.dumps(rw), now))
             paid.append(rw)
         cxp = 0
@@ -5739,6 +5757,8 @@ def cw_get(user, wid):
     if v["res"]:
         v["me"] = next((i for i, f in enumerate(v["res"]["fighters"]) if f[7] == uid), -1)
     return 200, dict(v, ok=True)
+
+CW_PAID_DAY = 5    # v399: rewarded clan battles per player per day
 
 def cw_claim(user, body):
     uid, wid = user["id"], str(body.get("id", ""))[:16]

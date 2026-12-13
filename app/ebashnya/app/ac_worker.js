@@ -62,7 +62,10 @@ function check(sv) {
   // items: level and stats inside what the game can make
   const inv = Array.isArray(sv.inv) ? sv.inv : [], eq = sv.eq || {};
   if (inv.length > 3000) add('inv', true, `${inv.length} вещей`);
-  const lvlCap = Math.max(floor, room) + 5;
+  // v397: group and world bosses give items of the hero's LEVEL (grRoom(level) + 5), not of his floor — a climber who raids a lot
+  // carries gear far above his record, honestly. The cap now takes that loot into account.
+  let bossIl = 0; try { bossIl = (L && L.grRoom ? L.grRoom(Math.max(1, level)) : 0) + 5 + 2; } catch (e) {}
+  const lvlCap = Math.max(floor, room, bossIl) + 5;
   let worst = null;
   for (const it of inv) {
     if (!it || typeof it !== 'object') continue;
