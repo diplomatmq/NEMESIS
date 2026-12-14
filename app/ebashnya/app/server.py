@@ -12,6 +12,7 @@ Settings come from environment variables (see emberspire.env.example):
   PORT        local port, default 8080 (Caddy forwards https traffic here)
   DB_PATH     sqlite file, default ./emberspire.db
 """
+import re
 import html as _html
 import random
 import base64, decimal, hashlib, hmac, io, json, os, sqlite3, threading, time, urllib.parse, urllib.request, urllib.error, mimetypes, logging
@@ -46,9 +47,11 @@ RAID_BOSSES = {"raidboss": ("Король Пепла", "Короля Пепла"
                "deruv": ("Павол Дерув", "Павола Дерува", ("павол", "дерув", "pavol", "deruv", "durov", "дуров")),
                "ohevich": ("Андре Охевич", "Андре Охевича", ("андре", "охевич", "andre", "ohevich", "ohuenko")),
                "idea": ("Идейный @ideaAnimator", "Идейного @ideaAnimator", ("идейн", "idea", "аниматор", "animator", "ideaanimator")),
-               "over": ("@overslept_everything", "@overslept_everything", ("овер", "over", "чайник", "overslept_everything", "overslept"))}
+               "over": ("@overslept_everything", "@overslept_everything", ("овер", "over", "чайник", "overslept_everything", "overslept")),
+               "ayanami": ("@ayanamirei_club", "@ayanamirei_club", ("аянами", "ayanami", "ayanamirei_club", "ayanamirei", "рей", "rei", "ева", "eva", "робот"))}
 RAID_NEW_W = 2967             # Идейный joins the weekly rotation from Monday 9.11.2026, so this week's boss doesn't change (must match the game)
 RAID_NEW_W2 = 2972            # v364: Овер joins from Monday 14.12.2026
+RAID_NEW_W3 = 2973            # v416: Аянами joins from Monday 21.12.2026
 def raid_boss_of(ci, week):
     """An event keeps the boss its admin called; a plain chat raid changes boss every week (and differs between chats)."""
     if week == -1:
@@ -60,6 +63,8 @@ def raid_boss_of(ci, week):
         keys = keys[:3]
     elif week < RAID_NEW_W2:
         keys = keys[:4]
+    elif week < RAID_NEW_W3:
+        keys = keys[:5]
     return keys[(int(hashlib.md5(str(ci).encode()).hexdigest()[:6], 16) + max(0, week)) % len(keys)]
 RAID_TRIES = 3                # hits per player per chat per day (v244: Moscow day, was UTC — reset at 03:00 MSK confused players)
 RAID_MIN_GAP = 30             # seconds between two hits of one player: a raid fight lasts 40 s
@@ -153,6 +158,11 @@ db.execute("""CREATE TABLE IF NOT EXISTS partner_refs(ref BIGINT PRIMARY KEY, pa
 db.execute("""CREATE TABLE IF NOT EXISTS partner_pays(id INTEGER PRIMARY KEY AUTOINCREMENT, uid BIGINT, amount_c INTEGER DEFAULT 0,
   at_t INTEGER DEFAULT 0, by_uid BIGINT)""")
 db.execute("CREATE INDEX IF NOT EXISTS by_partner ON partner_refs(partner)")
+_pcols = {r[1] for r in db.execute("PRAGMA table_info(partners)")}
+for col, decl in [("special", "INTEGER DEFAULT 0"), ("g_skips", "INTEGER DEFAULT 0"), ("g_gold", "INTEGER DEFAULT 0"),
+                  ("g_dust", "INTEGER DEFAULT 0"), ("note", "TEXT DEFAULT ''")]:      # v415: special partners
+    if col not in _pcols:
+        db.execute(f"ALTER TABLE partners ADD COLUMN {col} {decl}")
 db.commit()
 # PostgreSQL: a Telegram id does not fit a 32-bit INTEGER (SQLite's INTEGER holds 64 bits, so only PostgreSQL is hit).
 # These three are the only tables created here and not by a TS migration, so older copies still declare INTEGER.
@@ -413,6 +423,7 @@ def hello(user, fields, is_new, body):
         return 200, {"ok": True, "admin": admin, "partner_joined": pj.get("name") if pj.get("ok") else None,
                      "partner_gift": pj.get("gift") if pj.get("ok") else None}
     if not (start.startswith("ref_") or start.startswith("rr_") or start.startswith("duel_")):
+        ad_hit(user["id"], start, is_new)          # v405: an ad link opened the game
         return 200, {"ok": True, "admin": admin}
     with db_lock:
         if start.startswith("duel_"):
@@ -446,6 +457,150 @@ def hello(user, fields, is_new, body):
         return 200, {"ok": True, "admin": admin}
     log.info("player %s joined by invite from %s", user["id"], inviter)
     return 200, {"ok": True, "welcome": WELCOME}
+
+# ---------------------------------------------------------------- v405: advertising links (only the owner makes them)
+# t.me/<bot>?start=<tag> (opens the bot chat) or t.me/<bot>/<app>?startapp=<tag> (opens the game): who came by each ad,
+# how many of them are new players, how far those got and what they paid — like a referral, but nobody gets a reward.
+db.execute("CREATE TABLE IF NOT EXISTS ad_links(tag TEXT PRIMARY KEY, note TEXT DEFAULT '', created REAL DEFAULT 0)")
+db.execute("CREATE TABLE IF NOT EXISTS ad_hits(tag TEXT, uid BIGINT, ts REAL DEFAULT 0, fresh INTEGER DEFAULT 0, PRIMARY KEY(tag, uid))")
+db.commit()
+AD_TAG_RE = re.compile(r"^[A-Za-z0-9_-]{2,40}$")
+AD_RESERVED = ("ref_", "rr_", "rg_", "duel_", "p_", "mb", "cl_", "gr_", "wb", "cw", "raid", "boss", "gf_", "nft")
+_ad_tags = {"t": 0, "s": set()}
+
+def ad_tags():
+    if time.time() - _ad_tags["t"] > 30:
+        with db_lock:
+            _ad_tags["s"] = {r[0] for r in db.execute("SELECT tag FROM ad_links").fetchall()}
+        _ad_tags["t"] = time.time()
+    return _ad_tags["s"]
+
+def ad_hit(uid, tag, is_new):
+    """Somebody opened an ad link. «New» is the same test as for a friend: first seen within two days, below floor 10."""
+    if not tag or tag not in ad_tags():
+        return False
+    with db_lock:
+        me = db.execute("SELECT room, first_seen FROM players WHERE id=?", (uid,)).fetchone()
+        fresh = 1 if is_new or (me and (me[0] or 0) < 10 and time.time() - (me[1] or 0) < 2 * 86400) else 0
+        cur = db.execute("INSERT OR IGNORE INTO ad_hits(tag, uid, ts, fresh) VALUES(?,?,?,?)", (tag, uid, time.time(), fresh))
+        db.commit()
+    if cur.rowcount == 1:
+        log.info("ad %s: player %s came (new=%s)", tag, uid, fresh)
+    return True
+
+def ad_link_pair(tag):
+    return {"bot": f"https://t.me/{BOT_USERNAME}?start={tag}" if BOT_USERNAME else "", "app": app_link(tag) if BOT_USERNAME else ""}
+
+def admin_slice(user):
+    """v413: the owner's «срез»: money per player, payers, funnel, retention and where players came from.
+    Counted only when the owner asks (one pass over the tables, nothing kept)."""
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    now = time.time()
+    today = int((now + AC_TZ_S) // 86400)
+    with db_lock:
+        P = {r[0]: {"fs": r[1] or 0, "seen": r[2] or 0, "room": r[3] or 0, "ref": r[4]}
+             for r in db.execute("SELECT id, first_seen, seen, room, ref_by FROM players").fetchall() if r[0] not in ADMIN_IDS and r[0] > 0}
+        pays = db.execute("SELECT uid, delta, what, ts FROM star_ledger WHERE what IN ('topup','refund')").fetchall()
+        act = set(db.execute("SELECT day, uid FROM act WHERE day>=?", (today - 70,)).fetchall())
+        part = {r[0]: r[1] for r in db.execute("SELECT ref, partner FROM partner_refs").fetchall()}
+        ads = {}
+        for tag, uid, ts in db.execute("SELECT tag, uid, ts FROM ad_hits WHERE fresh=1 ORDER BY ts").fetchall():
+            ads.setdefault(uid, tag)
+    rev, rev7, rev30, buys, spent = 0, 0, 0, 0, {}
+    for uid, d, what, ts in pays:
+        if uid not in P:
+            continue
+        d = int(d or 0)
+        rev += d
+        rev7 += d if now - (ts or 0) < 7 * 86400 else 0
+        rev30 += d if now - (ts or 0) < 30 * 86400 else 0
+        if what == "topup":
+            buys += 1
+        spent[uid] = spent.get(uid, 0) + d
+    payers = [u for u, v in spent.items() if v > 0]
+    n = len(P)
+    started = [u for u, x in P.items() if x["room"] > 0]
+    r2 = lambda a, b: round(a / b, 2) if b else 0
+    money = {"rev": rev, "rev7": rev7, "rev30": rev30, "payers": len(payers), "buys": buys,
+             "arpu": r2(rev, n), "arpu_started": r2(rev, len(started)), "arppu": r2(rev, len(payers)), "check": r2(rev, buys),
+             "buys_per_payer": r2(buys, len(payers)), "pay_share": r2(100 * len(payers), n), "pay_share_started": r2(100 * len(payers), len(started)),
+             "top": sorted(spent.values(), reverse=True)[:5]}
+    funnel = {"all": n, "r1": len(started), "r10": sum(1 for x in P.values() if x["room"] >= 10),
+              "r50": sum(1 for x in P.values() if x["room"] >= 50), "r100": sum(1 for x in P.values() if x["room"] >= 100),
+              "r300": sum(1 for x in P.values() if x["room"] >= 300), "paid": len(payers)}
+    act_days = {}
+    for d, u in act:
+        act_days.setdefault(u, set()).add(d)
+    ret = {}
+    for k in (1, 7, 30):
+        coh = [u for u, x in P.items() if x["fs"] and int((x["fs"] + AC_TZ_S) // 86400) + k <= today and int((x["fs"] + AC_TZ_S) // 86400) >= today - 70]
+        back = sum(1 for u in coh if int((P[u]["fs"] + AC_TZ_S) // 86400) + k in act_days.get(u, ()))
+        ret[f"d{k}"] = {"n": len(coh), "back": back, "pct": r2(100 * back, len(coh))}
+    dau = sum(1 for d, u in act if d == today and u in P)
+    wau = len({u for d, u in act if d > today - 7 and u in P})
+    mau = len({u for d, u in act if d > today - 30 and u in P})
+    new1 = sum(1 for x in P.values() if now - x["fs"] < 86400)
+    new7 = sum(1 for x in P.values() if now - x["fs"] < 7 * 86400)
+    src = {}
+    for u, x in P.items():
+        k = ("ad:" + ads[u]) if u in ads else "partner" if u in part else "friend" if x["ref"] else "self"
+        s_ = src.setdefault(k, {"n": 0, "r1": 0, "r10": 0, "payers": 0, "stars": 0, "new7": 0})
+        s_["n"] += 1
+        s_["r1"] += 1 if x["room"] > 0 else 0
+        s_["r10"] += 1 if x["room"] >= 10 else 0
+        s_["new7"] += 1 if now - x["fs"] < 7 * 86400 else 0
+        if spent.get(u, 0) > 0:
+            s_["payers"] += 1
+            s_["stars"] += spent[u]
+    days = []
+    for i in range(13, -1, -1):
+        d = today - i
+        t0 = d * 86400 - AC_TZ_S
+        days.append({"d": time.strftime("%d.%m", time.gmtime(t0 + AC_TZ_S)),
+                     "new": sum(1 for x in P.values() if t0 <= x["fs"] < t0 + 86400),
+                     "dau": sum(1 for dd, u in act if dd == d and u in P),
+                     "stars": sum(int(dl or 0) for u, dl, w, ts in pays if u in P and t0 <= (ts or 0) < t0 + 86400)})
+    return 200, {"ok": True, "at": now, "money": money, "funnel": funnel, "ret": ret,
+                 "active": {"dau": dau, "wau": wau, "mau": mau, "new1": new1, "new7": new7, "online": online_now(120)},
+                 "src": src, "days": days}
+
+def admin_ads(user):
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    out = []
+    with db_lock:
+        for tag, note, created in db.execute("SELECT tag, note, created FROM ad_links ORDER BY created DESC").fetchall():
+            hits = db.execute("SELECT COUNT(*), COALESCE(SUM(fresh),0) FROM ad_hits WHERE tag=?", (tag,)).fetchone()
+            rooms = [r[0] or 0 for r in db.execute("SELECT p.room FROM ad_hits h JOIN players p ON p.id=h.uid WHERE h.tag=? AND h.fresh=1", (tag,)).fetchall()]
+            paid = db.execute("SELECT COUNT(DISTINCT l.uid), COALESCE(SUM(l.delta),0) FROM star_ledger l JOIN ad_hits h ON h.uid=l.uid "
+                              "WHERE h.tag=? AND h.fresh=1 AND l.what='topup' AND l.ts>=h.ts", (tag,)).fetchone()
+            d1 = db.execute("SELECT COUNT(*) FROM ad_hits WHERE tag=? AND ts>=?", (tag, time.time() - 86400)).fetchone()[0]
+            out.append({"tag": tag, "note": note or "", "created": created, "links": ad_link_pair(tag),
+                        "hits": hits[0], "fresh": int(hits[1] or 0), "day": d1,
+                        "r10": sum(1 for x in rooms if x >= 10), "r30": sum(1 for x in rooms if x >= 30),
+                        "r100": sum(1 for x in rooms if x >= 100), "payers": paid[0] or 0, "stars": int(paid[1] or 0)})
+    return 200, {"ok": True, "ads": out}
+
+def admin_ads_set(user, body):
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    tag = str(body.get("tag") or "").strip()
+    if body.get("act") == "del":
+        with db_lock:
+            db.execute("DELETE FROM ad_links WHERE tag=?", (tag,))
+            db.commit()
+        _ad_tags["t"] = 0
+        return admin_ads(user)
+    if not AD_TAG_RE.match(tag):
+        return 400, {"ok": False, "reason": "Метка: 2–40 знаков, латиница, цифры, _ и -"}
+    if tag.lower().startswith(AD_RESERVED):
+        return 400, {"ok": False, "reason": "Такое начало занято игрой — выбери другую метку"}
+    with db_lock:
+        db.execute("INSERT OR IGNORE INTO ad_links(tag, note, created) VALUES(?,?,?)", (tag, str(body.get("note") or "")[:80], time.time()))
+        db.commit()
+    _ad_tags["t"] = 0
+    return admin_ads(user)
 
 def _ref_trusted(fid):
     """Caller holds db_lock. v257: a friend brings the inviter rewards only for floors climbed honestly: the server never
@@ -1627,18 +1782,23 @@ def partner_attach(uid, code, is_new=False):
             return {"ok": False, "reason": "Это твой собственный код"}
         if db.execute("SELECT 1 FROM partner_refs WHERE ref=?", (uid,)).fetchone():
             return {"ok": False, "reason": "Код уже введён раньше"}
-        me = db.execute("SELECT first_seen FROM players WHERE id=?", (uid,)).fetchone()
-        if not is_new and (not me or time.time() - _epoch(me[0]) > PARTNER_NEW_DAYS * 86400):
-            return {"ok": False, "reason": f"Код можно ввести только в первые {PARTNER_NEW_DAYS} дня игры"}
+        # v415: any player who has no partner yet may enter a code (the first-days limit is gone)
         db.execute("INSERT OR IGNORE INTO partner_refs(ref, partner, joined, spent, earned_c) VALUES(?,?,?,?,?)", (uid, p[0], int(time.time()), 0, 0))
-        # v247: the newcomer gets a gift once (here: rest skips on the server balance; the core and a blue weapon come in the game)
-        db.execute("UPDATE players SET skips=skips+? WHERE id=?", (PARTNER_GIFT["skips"], uid))
-        db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, 0, "partner-welcome-skips", PARTNER_GIFT["skips"], time.time()))
-        _ecr_add(uid, c=PARTNER_GIFT["cores"], i=1)
+        sp = db.execute("SELECT special, g_skips, g_gold, g_dust FROM partners WHERE uid=?", (p[0],)).fetchone()
+        if sp and sp[0]:
+            gift = {"skips": int(sp[1] or 0), "gold": int(sp[2] or 0), "dust": int(sp[3] or 0), "cores": 0, "weapon": -1}
+        else:
+            gift = dict(PARTNER_GIFT)
+        # v247: the newcomer gets a gift once (here: rest skips on the server balance; the rest comes in the game)
+        if gift.get("skips"):
+            db.execute("UPDATE players SET skips=skips+? WHERE id=?", (gift["skips"], uid))
+            db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, 0, "partner-welcome-skips", gift["skips"], time.time()))
+        _ecr_add(uid, g=gift.get("gold", 0), c=gift.get("cores", 0), i=1 if gift.get("weapon", 2) != -1 else 0)
         db.commit()
         nm = db.execute("SELECT name FROM players WHERE id=?", (p[0],)).fetchone()
+        sname = db.execute("SELECT note FROM partners WHERE uid=?", (p[0],)).fetchone() if p[0] < 0 else None
     log.info("partner %s: new referral %s (code %s)", p[0], uid, code)
-    return {"ok": True, "name": (nm[0] if nm else "") or "партнёр", "gift": dict(PARTNER_GIFT)}
+    return {"ok": True, "name": (sname[0] if sname and sname[0] else None) or (nm[0] if nm else "") or "партнёр", "gift": gift}
 
 def partner_attach_api(user, body):
     if not rate_ok(user["id"], "pcode"):
@@ -1653,7 +1813,7 @@ def partner_info(user):
         mine = db.execute("SELECT partner FROM partner_refs WHERE ref=?", (uid,)).fetchone()
         me = db.execute("SELECT first_seen FROM players WHERE id=?", (uid,)).fetchone()
         out = {"ok": True, "partner": None, "joined": None,
-               "can_enter": not mine and not p and bool(me) and time.time() - _epoch(me[0]) <= PARTNER_NEW_DAYS * 86400,
+               "can_enter": not mine and not p and bool(me),
                "days": PARTNER_NEW_DAYS}
         if mine:
             nm = db.execute("SELECT name FROM players WHERE id=?", (mine[0],)).fetchone()
@@ -1771,7 +1931,7 @@ def admin_partners(user):
         return 403, {"ok": False}
     with db_lock:
         rows = db.execute("""SELECT p.uid, pl.name, pl.username, p.code, p.pct, p.active, p.earned_c, p.paid_c, p.gave FROM partners p
-                             LEFT JOIN players pl ON pl.id=p.uid ORDER BY p.active DESC, p.earned_c DESC""").fetchall()
+                             LEFT JOIN players pl ON pl.id=p.uid WHERE COALESCE(p.special,0)=0 ORDER BY p.active DESC, p.earned_c DESC""").fetchall()
         res = []
         for uid, name, un, code, pct, act, ec, pc, gave in rows:
             n, spent = db.execute("SELECT COUNT(*), COALESCE(SUM(spent),0) FROM partner_refs WHERE partner=?", (uid,)).fetchone()
@@ -1811,6 +1971,59 @@ def admin_partner_set(user, body):
         db.commit()
     log.info("admin %s: partner %s pct=%s active=%s code=%s", user["id"], uid, pct, act, code)
     return 200, {"ok": True, "id": uid, "pct": pct, "active": bool(act), "code": code}
+
+def admin_partners2(user):
+    """v415: «Другие партнёры» — special promo protocols: their own gift for whoever enters the code, the percent may be off."""
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    with db_lock:
+        rows = db.execute("""SELECT p.uid, pl.name, pl.username, p.code, p.pct, p.active, p.earned_c, p.paid_c, p.g_skips, p.g_gold, p.g_dust, p.note
+                             FROM partners p LEFT JOIN players pl ON pl.id=p.uid WHERE p.special=1 ORDER BY p.active DESC, p.gave DESC""").fetchall()
+        res = []
+        for uid, name, un, code, pct, act, ec, pc, gs, gg, gd, note in rows:
+            n, spent = db.execute("SELECT COUNT(*), COALESCE(SUM(spent),0) FROM partner_refs WHERE partner=?", (uid,)).fetchone()
+            payers = db.execute("SELECT COUNT(*) FROM partner_refs WHERE partner=? AND spent>0", (uid,)).fetchone()[0]
+            res.append({"id": uid, "owner": (name or "") if uid > 0 else "", "username": un or "", "code": code or "", "pct": pct or 0, "active": bool(act),
+                        "skips": gs or 0, "gold": gg or 0, "dust": gd or 0, "note": note or "", "refs": n, "payers": payers, "spent": spent,
+                        "earned": (ec or 0) / 100, "due": ((ec or 0) - (pc or 0)) / 100, "link": app_link("p_" + code) if code and BOT_USERNAME else ""})
+    return 200, {"ok": True, "list": res}
+
+def admin_partner2_set(user, body):
+    """Create or change a special partner. who: a player (gets the percent, if any) or empty — a promo code of the game itself."""
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    code = _pcode(body.get("code"))
+    if not code:
+        return 400, {"ok": False, "reason": "Код: 3–16 латинских букв/цифр"}
+    with db_lock:
+        cur = db.execute("SELECT uid FROM partners WHERE code=?", (code,)).fetchone()
+        if body.get("del"):
+            if cur:
+                db.execute("UPDATE partners SET active=0, code='' WHERE uid=?", (cur[0],))
+                db.commit()
+            return admin_partners2(user)
+        if cur:
+            uid = cur[0]
+        elif str(body.get("who") or "").strip():
+            r = find_player(body.get("who"))
+            if not r:
+                return 404, {"ok": False, "reason": "Игрок не найден (id или @ник; он должен хоть раз открыть игру)"}
+            uid = r[0]
+            if db.execute("SELECT 1 FROM partners WHERE uid=?", (uid,)).fetchone():
+                return 400, {"ok": False, "reason": "У этого игрока уже есть партнёрка — поменяй её во вкладке «Партнёры»"}
+        else:
+            uid = -int(hashlib.sha256(code.encode()).hexdigest()[:12], 16)     # a promo code with no player behind it
+        pct = as_int(body.get("pct"), 0, 100) if body.get("pct") is not None else 0
+        vals = (pct, 1 if body.get("active", 1) else 0, code, as_int(body.get("skips"), 0, 100000), as_int(body.get("gold"), 0, 10**9),
+                as_int(body.get("dust"), 0, 10**7), str(body.get("note") or "")[:60])
+        if db.execute("SELECT 1 FROM partners WHERE uid=?", (uid,)).fetchone():
+            db.execute("UPDATE partners SET pct=?, active=?, code=?, g_skips=?, g_gold=?, g_dust=?, note=?, special=1 WHERE uid=?", vals + (uid,))
+        else:
+            db.execute("INSERT INTO partners(uid, pct, active, code, g_skips, g_gold, g_dust, note, special, gave, earned_c, paid_c) VALUES(?,?,?,?,?,?,?,?,1,?,0,0)",
+                       (uid,) + vals + (int(time.time()),))
+        db.commit()
+    log.info("admin %s: special partner %s code=%s pct=%s gift=%s/%s/%s", user["id"], uid, code, vals[0], vals[3], vals[4], vals[5])
+    return admin_partners2(user)
 
 def admin_partner_pay(user, body):
     """Owners paid a partner by hand: note it, the «к выплате» goes down."""
@@ -2476,17 +2689,81 @@ def share_photo_file_id(uid, jpeg):
     sizes = msg.get("photo") or []
     fid = sizes[-1].get("file_id") if sizes else None
     mid = msg.get("message_id")
-    if mid:
-        d = tg_try("deleteMessage", chat_id=uid, message_id=mid)
-        if not d.get("ok"):
-            log.info("share upload delete: %s", d)
+    if mid:   # v407: the service copy goes away in the background — the player does not wait for it
+        def _rm():
+            d = tg_try("deleteMessage", chat_id=uid, message_id=mid)
+            if not d.get("ok"):
+                log.info("share upload delete: %s", d)
+        threading.Thread(target=_rm, daemon=True).start()
     return fid
+
+_CARD_FID = {}
+def _card_fid_get(name):
+    """v407: a card Telegram already has (the same picture: one boss level, an unchanged hero) is not uploaded again."""
+    f = _CARD_FID.get(name)
+    if f:
+        return f
+    try:
+        with db_lock:
+            row = db.execute("SELECT v FROM kv WHERE k=?", ("cfid:" + name,)).fetchone()
+        if row and row[0]:
+            _CARD_FID[name] = row[0]
+            return row[0]
+    except Exception:
+        pass
+    return None
+
+def _card_fid_put(name, fid):
+    _CARD_FID[name] = fid
+    try:
+        with db_lock:
+            db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", ("cfid:" + name, fid))
+            db.commit()
+    except Exception as e:
+        log.warning("card fid keep: %s", e)
 
 # ---------------------------------------------------------------- challenge card shared to a chat
 def _card_k(im):
     """The game draws a chat card on a small pixel grid; it is enlarged by a whole number to about 1200 px wide
     (240 wide ×5 from the old versions, 400 wide ×3 since v266), so every pixel stays a clean square."""
     return max(1, min(5, 1200 // max(1, im.width)))
+
+_SHARE_KEEP = {}
+def _share_keep(key, uid, result):
+    now = time.time()
+    for k in [k for k, v in _SHARE_KEEP.items() if now - v[0] > 3600]:
+        _SHARE_KEEP.pop(k, None)
+    _SHARE_KEEP[key] = (now, uid, dict(result, id="sh" + key))
+    if not _SHARE_KEEP.get("_gc") or now - _SHARE_KEEP["_gc"][0] > 3600:
+        _SHARE_KEEP["_gc"] = (now, 0, {})
+        try:
+            with db_lock:
+                for (k, v) in db.execute("SELECT k, v FROM kv WHERE k LIKE 'shr:%'").fetchall():
+                    if now - (json.loads(v).get("t") or 0) > 86400:
+                        db.execute("DELETE FROM kv WHERE k=?", (k,))
+                db.commit()
+        except Exception as e:
+            log.warning("share gc: %s", e)
+    try:
+        with db_lock:
+            db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", ("shr:" + key, json.dumps({"t": now, "u": uid, "r": result})))
+            db.commit()
+    except Exception as e:
+        log.warning("share keep: %s", e)
+
+def _share_get(key, uid):
+    v = _SHARE_KEEP.get(key)
+    if v:
+        return v[2] if v[1] == uid else None
+    try:
+        with db_lock:
+            row = db.execute("SELECT v FROM kv WHERE k=?", ("shr:" + key,)).fetchone()
+        d = json.loads(row[0]) if row else None
+        if d and d.get("u") == uid and time.time() - d.get("t", 0) < 86400:
+            return dict(d["r"], id="sh" + key)
+    except Exception:
+        pass
+    return None
 
 def share_prepare(user, body):
     """Turn the game's card into a JPEG Telegram already has (file_id), then prepare a message with the button."""
@@ -2505,6 +2782,16 @@ def share_prepare(user, body):
         return 503, {"ok": False, "reason": "python3-pil is not installed"}
     try:
         raw = base64.b64decode(image.split(",", 1)[1], validate=True)
+        name = hashlib.sha256(raw).hexdigest()[:24] + ".jpg"
+        fid0 = _card_fid_get(name)
+    except Exception as e:
+        log.info("bad card from %s: %s", user["id"], e)
+        return 400, {"ok": False}
+    if fid0:
+        jpeg, im = None, None
+        log.info("share_prepare: card %s already on Telegram", name)
+    else:
+      try:
         if len(raw) > 400_000:
             log.warning("share_prepare: image too big (%d bytes)", len(raw))
             return 413, {"ok": False}
@@ -2514,14 +2801,13 @@ def share_prepare(user, body):
             return 413, {"ok": False}
         k = _card_k(im)
         im = im.resize((im.width * k, im.height * k), Image.NEAREST)
-        name = hashlib.sha256(raw).hexdigest()[:24] + ".jpg"
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=95, subsampling=0)
         jpeg = buf.getvalue()
         with open(os.path.join(CARDS, name), "wb") as fh:
             fh.write(jpeg)
         log.info("share_prepare: card saved %s (%dx%d jpeg=%d from %d png)", name, im.width, im.height, len(jpeg), len(raw))
-    except Exception as e:
+      except Exception as e:
         log.info("bad card from %s: %s", user["id"], e)
         return 400, {"ok": False}
     url = WEBAPP_URL + "cards/" + name
@@ -2529,7 +2815,9 @@ def share_prepare(user, body):
     rid = ("duel_" + did) if did.isalnum() and len(did) <= 16 else name[:24]
     btn_text = {"duel": "⚔️ Принять вызов", "gr": "🛡 Вступить в группу", "clan": "🏰 Вступить в клан"}.get(body.get("button"), "Войти в башню")
     kb = {"inline_keyboard": [[{"text": btn_text, "url": link}]]}
-    fid = share_photo_file_id(user["id"], jpeg)
+    fid = fid0 or share_photo_file_id(user["id"], jpeg)
+    if fid and not fid0:
+        _card_fid_put(name, fid)
     if fid:
         result = {"type": "photo", "id": rid, "photo_file_id": fid, "caption": text, "reply_markup": kb}
         log.info("share_prepare: using photo_file_id")
@@ -2537,23 +2825,29 @@ def share_prepare(user, body):
         result = {"type": "photo", "id": rid, "photo_url": url, "thumbnail_url": url,
                   "photo_width": im.width, "photo_height": im.height, "caption": text, "reply_markup": kb}
         log.warning("share_prepare: no file_id, falling back to photo_url=%s", url)
+    # v406: the same card is kept for the inline way too («@bot sh_<key>»): Telegram apps without shareMessage
+    # (the desktop ones) still send the pretty card instead of a bare link
+    key = base64.urlsafe_b64encode(os.urandom(7)).decode().rstrip("=").replace("-", "x").replace("_", "y")
+    _share_keep(key, user["id"], result)
     try:
         r = tg("savePreparedInlineMessage", user_id=user["id"], result=result,
                allow_user_chats=True, allow_group_chats=True, allow_channel_chats=True, allow_bot_chats=False)
         if r.get("ok"):
             log.info("share_prepare: savePreparedInlineMessage ok, id=%s", r["result"]["id"])
-            return 200, {"id": r["result"]["id"]}
+            return 200, {"id": r["result"]["id"], "key": key}
         log.warning("savePreparedInlineMessage not ok: %s", r)
     except Exception as e:
         log.warning("savePreparedInlineMessage: %s", e)
     # Fallback: the pretty share needs inline mode + a fresh Telegram client. If either is missing,
     # send the photo + button straight to the player's own chat with the bot — they can forward it.
     try:
-        r = tg_multipart("sendPhoto", {"photo": ("card.jpg", jpeg, "image/jpeg")},
-                         chat_id=user["id"], caption=text, reply_markup=kb)
+        if body.get("inline_ok"):
+            return 200, {"ok": True, "key": key}          # v406: the game will offer the card through inline mode
+        r = (tg_multipart("sendPhoto", {"photo": ("card.jpg", jpeg, "image/jpeg")}, chat_id=user["id"], caption=text, reply_markup=kb)
+             if jpeg else tg("sendPhoto", chat_id=user["id"], photo=fid, caption=text, reply_markup=kb))
         if r.get("ok"):
             log.info("share fallback: sent card to user %s", user["id"])
-            return 200, {"ok": True, "sent": True}
+            return 200, {"ok": True, "sent": True, "key": key}
         log.warning("share fallback sendPhoto not ok: %s", r)
     except Exception as e:
         log.warning("share fallback sendPhoto: %s", e)
@@ -2882,6 +3176,22 @@ def _ac_dur(sec):
     return (f"{int(sec // 3600)} ч {int(sec % 3600 // 60)} мин" if sec >= 3600 else
             f"{int(sec // 60)} мин" if sec >= 60 else f"{max(1, int(sec))} с")
 
+_RWIL_RE = re.compile(r'"ilvl":\s*(\d+)')
+def _reward_il(uid):
+    """v405: the highest item level the server itself handed this player (group boss, world boss, clan war prizes).
+    A group boss pays by the GROUP's boss, not by the hero: a weak climber in a strong group honestly carries gear far
+    above his record — the anti-cheat must not call that a cheat."""
+    best = 0
+    try:
+        with db_lock:
+            for t in ("gr_claims", "wb_claims", "cw_claims"):
+                for (rw,) in db.execute(f"SELECT reward FROM {t} WHERE uid=?", (uid,)).fetchall():
+                    for m in _RWIL_RE.findall(str(rw or "")):
+                        best = max(best, int(m))
+    except Exception as e:
+        log.warning("reward_il %s: %s", uid, e)
+    return best
+
 def ac_check(uid, recv_ts, retro=False):
     """Checks the stored save of one player; returns the list of issues found (also stored and reported)."""
     with db_lock:
@@ -2889,7 +3199,7 @@ def ac_check(uid, recv_ts, retro=False):
         stt = db.execute("SELECT wins, ts, checked FROM ac_state WHERE uid=?", (uid,)).fetchone()
     if not sv:
         return []
-    r = AC.call({"op": "check", "save": sv})
+    r = AC.call({"op": "check", "save": sv, "rwIl": _reward_il(uid)})
     if not r:
         return []
     issues = list(r.get("issues") or [])
@@ -2925,6 +3235,14 @@ def ac_record(uid, issues, info):
     if soft:
         log.info("ac soft %s: %s", uid, "; ".join(i["msg"] for i in soft))
     if not hard:
+        # v405: a suspicion that was only about item levels goes away by itself once the gear is explained (boss prizes)
+        with db_lock:
+            row = db.execute("SELECT status, kinds FROM ac_flags WHERE uid=?", (uid,)).fetchone()
+            if row and row[0] == "open" and (row[1] or "") == "ilvl":
+                db.execute("DELETE FROM ac_flags WHERE uid=?", (uid,))
+                db.execute("UPDATE players SET flagged=0 WHERE id=?", (uid,))
+                db.commit()
+                log.info("ac: ilvl suspicion of %s lifted (boss prizes explain the gear)", uid)
         return
     log.warning("ac HARD %s: %s", uid, "; ".join(i["msg"] for i in hard))
     if uid in ADMIN_IDS:
@@ -5178,6 +5496,134 @@ db.execute("CREATE INDEX IF NOT EXISTS clan_members_c ON clan_members(clan)")
 db.commit()
 _CLAN_NAME = _re.compile(r"^[0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё _\-]{1,18}[0-9A-Za-zА-Яа-яЁё]$")
 
+CLAN_DEP_MAX = 3      # v407: deputies a leader may name; they take or turn down applications too
+
+def _clan_deps(cid):
+    """The clan's deputies who are still members (one who left or was kicked is no deputy any more)."""
+    r = db.execute("SELECT v FROM kv WHERE k=?", (f"cldep:{cid}",)).fetchone()
+    try:
+        lst = [int(x) for x in json.loads(r[0])] if r and r[0] else []
+    except Exception:
+        lst = []
+    return [u for u in lst if _clan_of(u) == cid]
+
+def _clan_can_decide(c, uid):
+    return c["leader"] == uid or uid in _clan_deps(c["id"])
+
+# v415: a clan's chat or channel — the leader binds one where the bot is an admin; members get a button to it
+def _clan_chat_get(cid):
+    try:
+        r = db.execute("SELECT v FROM kv WHERE k=?", (f"clchat:{cid}",)).fetchone()
+        return json.loads(r[0]) if r and r[0] else None
+    except Exception:
+        return None
+
+def _bot_chats_of(uid):
+    """Chats and channels where this player made the bot an admin (remembered from my_chat_member)."""
+    try:
+        r = db.execute("SELECT v FROM kv WHERE k=?", (f"botchats:{uid}",)).fetchone()
+        lst = json.loads(r[0]) if r and r[0] else []
+    except Exception:
+        lst = []
+    return [{"id": x["id"], "title": x.get("title") or "", "username": x.get("username") or "", "type": x.get("type") or ""} for x in lst][-10:]
+
+def _bot_chat_note(upd):
+    """my_chat_member: the bot became an admin somewhere — remember it for the player who did it (his clan may bind it)."""
+    ch, new, fr = upd.get("chat") or {}, upd.get("new_chat_member") or {}, upd.get("from") or {}
+    if ch.get("type") not in ("group", "supergroup", "channel") or not fr.get("id"):
+        return
+    k = f"botchats:{fr['id']}"
+    with db_lock:
+        r = db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        try:
+            lst = json.loads(r[0]) if r and r[0] else []
+        except Exception:
+            lst = []
+        lst = [x for x in lst if x.get("id") != ch.get("id")]
+        if new.get("status") == "administrator":
+            lst.append({"id": ch.get("id"), "title": ch.get("title") or "", "username": ch.get("username") or "", "type": ch.get("type")})
+        db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (k, json.dumps(lst[-10:], ensure_ascii=False)))
+        db.commit()
+
+def _bot_is_admin(chat_id):
+    r = tg_try("getChatMember", chat_id=chat_id, user_id=BOT_ID) if BOT_ID else {"ok": False}
+    return bool(r.get("ok")) and (r.get("result") or {}).get("status") == "administrator"
+
+def clan_chat_set(user, body):
+    """{link} — a public @name / t.me link; or {chat_id} — one of the chats he made the bot an admin of; {off:1} — unbind."""
+    uid = user["id"]
+    with db_lock:
+        cid = _clan_of(uid)
+        c = _clan_row(cid) if cid else None
+        if not c or c["leader"] != uid:
+            return 200, {"ok": False, "reason": "Чат привязывает только глава"}
+    if body.get("off"):
+        with db_lock:
+            db.execute("DELETE FROM kv WHERE k=?", (f"clchat:{cid}",))
+            v = _clan_full(c, uid)
+            db.commit()
+        return 200, {"ok": True, "clan": v}
+    chat = None
+    if body.get("chat_id"):
+        want = as_int(body.get("chat_id"), -10**16, 10**16)
+        with db_lock:
+            mine = [x for x in _bot_chats_of(uid) if x["id"] == want]
+        if not mine:
+            return 200, {"ok": False, "reason": "Этот чат не найден среди твоих"}
+        r = tg_try("getChat", chat_id=want)
+        chat = r.get("result") if r.get("ok") else None
+    else:
+        raw = str(body.get("link") or "").strip()
+        m = re.match(r"^(?:https?://)?(?:t\.me/|telegram\.me/)?@?([A-Za-z][A-Za-z0-9_]{3,31})/?$", raw)
+        if not m:
+            return 200, {"ok": False, "reason": "Нужна ссылка вида t.me/имя или @имя. Для закрытого чата: добавь бота админом — чат появится в списке ниже"}
+        r = tg_try("getChat", chat_id="@" + m.group(1))
+        if not r.get("ok"):
+            return 200, {"ok": False, "reason": "Не нашёл такой чат или канал. Он должен быть публичным, а бот — в нём админом"}
+        chat = r["result"]
+    if not chat:
+        return 200, {"ok": False, "reason": "Telegram не отдал этот чат — проверь, что бот всё ещё в нём админ"}
+    if chat.get("type") not in ("group", "supergroup", "channel"):
+        return 200, {"ok": False, "reason": "Это не чат и не канал"}
+    if not _bot_is_admin(chat["id"]):
+        return 200, {"ok": False, "reason": "Сделай бота админом в этом чате или канале — и попробуй снова"}
+    url = f"https://t.me/{chat['username']}" if chat.get("username") else ""
+    if not url:
+        r = tg_try("exportChatInviteLink", chat_id=chat["id"])
+        url = r.get("result") if r.get("ok") else ""
+        if not url:
+            return 200, {"ok": False, "reason": "Боту нужно право «Пригласительные ссылки» в этом чате"}
+    rec = {"id": chat["id"], "title": chat.get("title") or "", "url": url, "type": chat.get("type")}
+    with db_lock:
+        db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (f"clchat:{cid}", json.dumps(rec, ensure_ascii=False)))
+        v = _clan_full(c, uid)
+        db.commit()
+    log.info("clan %s: chat bound %s (%s)", cid, rec["id"], rec["title"])
+    return 200, {"ok": True, "clan": v}
+
+def clan_deputy(user, body):
+    """{uid, on}: the leader names a member his deputy (on=1) or takes it back (on=0)."""
+    uid, who, on = user["id"], as_int(body.get("uid"), -10**15, 10**15), bool(body.get("on"))
+    with db_lock:
+        cid = _clan_of(uid)
+        c = _clan_row(cid) if cid else None
+        if not c or c["leader"] != uid or who == uid or _clan_of(who) != cid:
+            return 200, {"ok": False, "reason": "notleader"}
+        deps = _clan_deps(cid)
+        if on and who not in deps:
+            if len(deps) >= CLAN_DEP_MAX:
+                return 200, {"ok": False, "reason": "depmax"}
+            deps.append(who)
+        elif not on:
+            deps = [u for u in deps if u != who]
+        db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (f"cldep:{cid}", json.dumps(deps)))
+        db.commit()
+        v = _clan_full(c, uid)
+        db.commit()
+    _tell(who, (f"{c['emblem']} <b>Ты — заместитель главы</b>\n\nГлава «{_E(c['name'])}» назначил тебя замом: теперь ты тоже принимаешь заявки в клан."
+                if on else f"{c['emblem']} <b>Ты больше не заместитель</b>\n\nГлава «{_E(c['name'])}» снял тебя с должности зама."), ("Открыть клан", "clan"))
+    return 200, {"ok": True, "clan": v}
+
 def _clan_of(uid):
     r = db.execute("SELECT clan FROM clan_members WHERE uid=?", (uid,)).fetchone()
     return r[0] if r else None
@@ -5219,24 +5665,39 @@ def _clan_brief(c):
     return {"id": c["id"], "name": c["name"], "emblem": c["emblem"], "n": n, "max": cap, "big": 1 if cap >= CLAN_MAX_BIG else 0,
             "rating": rating, "lv": lv,
             "xp": c.get("xp") or 0, "next": CLAN_XP[lv] if lv < len(CLAN_XP) else None,
-            "need": CLAN_NEED[lv] if lv < len(CLAN_NEED) else None}
+            "need": CLAN_NEED[lv] if lv < len(CLAN_NEED) else None, **_clan_wl(c["id"])}
+
+def _clan_wl(cid):
+    """v409: the clan's record in clan battles: wins and losses."""
+    try:
+        w = db.execute("SELECT COUNT(*) FROM clan_wars WHERE status='done' AND ((a=? AND win=0) OR (b=? AND win=1))", (cid, cid)).fetchone()[0]
+        l = db.execute("SELECT COUNT(*) FROM clan_wars WHERE status='done' AND ((a=? AND win=1) OR (b=? AND win=0))", (cid, cid)).fetchone()[0]
+    except Exception:
+        w = l = 0
+    return {"cw_w": w, "cw_l": l}
 
 def _clan_members(c, uid=0):
-    mem = []
+    mem, deps = [], set(_clan_deps(c["id"]))
     for m, name, room, lv, cls in db.execute("""SELECT m.uid, p.name, p.room, p.level, p.cls FROM clan_members m
                                                 LEFT JOIN players p ON p.id=m.uid WHERE m.clan=?""", (c["id"],)):
         mem.append({"uid": m, "name": name or "Игрок", "room": room or 0, "level": lv or 1, "cls": cls or "", "leader": 1 if m == c["leader"] else 0,
-                    "me": 1 if m == uid else 0})
+                    "dep": 1 if m in deps and m != c["leader"] else 0, "me": 1 if m == uid else 0})
     mem.sort(key=lambda x: -x["room"])
     return mem
 
 def _clan_full(c, uid):
     v = _clan_brief(c)
-    v.update(members=_clan_members(c, uid), leader=c["leader"] == uid, link=app_link("cl_" + c["id"]), perk=CLAN_PERK[v["lv"]])
-    if c["leader"] == uid:
+    dep = c["leader"] != uid and uid in _clan_deps(c["id"])
+    v.update(members=_clan_members(c, uid), leader=c["leader"] == uid, dep=dep, depmax=CLAN_DEP_MAX, link=app_link("cl_" + c["id"]), perk=CLAN_PERK[v["lv"]])
+    if c["leader"] == uid or dep:
         v["apps"] = [{"uid": a, "name": n or "Игрок", "username": un or "", "room": r or 0, "level": l or 1, "cls": k or "", "ts": t}
                      for a, n, un, r, l, k, t in db.execute("""SELECT a.uid, p.name, p.username, p.room, p.level, p.cls, a.ts FROM clan_apps a
                                                             LEFT JOIN players p ON p.id=a.uid WHERE a.clan=? ORDER BY a.ts""", (c["id"],))]
+    ch = _clan_chat_get(c["id"])
+    if ch:
+        v["chat"] = {"id": ch.get("id"), "title": ch.get("title") or "", "url": ch.get("url") or "", "kind": ch.get("type") or ""}
+    if c["leader"] == uid:
+        v["chat_cands"] = _bot_chats_of(uid)
     day = q_day()
     v["daily"] = 0 if not CLAN_PERK[v["lv"]]["skips"] or db.execute("SELECT 1 FROM kv WHERE k=?", (f"cld:{uid}:{day}",)).fetchone() else CLAN_PERK[v["lv"]]["skips"]
     return v
@@ -5359,7 +5820,10 @@ def clan_join(user, body):
             return 200, {"ok": False, "reason": "apps"}
         db.execute("INSERT INTO clan_apps(pk, clan, uid, ts) VALUES(?,?,?,?)", (pk, cid, uid, time.time()))
         db.commit()
-    _tell(c["leader"], f"{c['emblem']} <b>Заявка в клан</b>\n\n{_E(display_name(user))} просится в «{_E(c['name'])}».\n\nОткрой клан, чтобы принять или отказать.", ("Открыть клан", "clan"))
+    with db_lock:
+        deps = _clan_deps(cid)
+    for to in [c["leader"]] + deps:      # v407: the deputies hear about it too
+        _tell(to, f"{c['emblem']} <b>Заявка в клан</b>\n\n{_E(display_name(user))} просится в «{_E(c['name'])}».\n\nОткрой клан, чтобы принять или отказать.", ("Открыть клан", "clan"))
     return 200, {"ok": True, "applied": True}
 
 def clan_expand(user, body):
@@ -5391,13 +5855,13 @@ def clan_unapply(user, body):
     return 200, {"ok": True}
 
 def clan_decide(user, body):
-    """The leader takes (ok=1) or turns down an application."""
+    """The leader or one of his deputies takes (ok=1) or turns down an application."""
     uid, who, ok = user["id"], as_int(body.get("uid"), 0, 10**15), bool(body.get("ok"))
     tell = None
     with db_lock:
         cid = _clan_of(uid)
         c = _clan_row(cid) if cid else None
-        if not c or c["leader"] != uid:
+        if not c or not _clan_can_decide(c, uid):
             return 200, {"ok": False, "reason": "notleader"}
         pk = f"{cid}:{who}"
         if not db.execute("SELECT 1 FROM clan_apps WHERE pk=?", (pk,)).fetchone():
@@ -5458,7 +5922,8 @@ def clan_leave(user, body):
         db.execute("DELETE FROM clan_members WHERE uid=?", (uid,))
         gone = False
         if c and c["leader"] == uid:
-            nxt = db.execute("SELECT uid FROM clan_members WHERE clan=? ORDER BY joined LIMIT 1", (cid,)).fetchone()
+            dl = _clan_deps(cid)
+            nxt = (dl[0],) if dl else db.execute("SELECT uid FROM clan_members WHERE clan=? ORDER BY joined LIMIT 1", (cid,)).fetchone()
             if nxt:
                 db.execute("UPDATE clans SET leader=? WHERE id=?", (nxt[0], cid))
             else:
@@ -5525,7 +5990,7 @@ def _clan_delete(cid):
 # power of his hero) against the average of both clans. Prizes: the winners about 4/5 of a world boss's reward for their own level
 # (sometimes an epic item), the losers a third without the item; each player is paid for his first war of a Moscow day only.
 # The winning clan gets clan experience (once a day per clan).
-CW_MIN, CW_TTL, CW_PER_DAY, CW_OUT = 3, 86400, 3, 3
+CW_MIN, CW_TTL, CW_PER_DAY, CW_OUT = 3, 86400, 5, 3     # v416: 5 battles a clan a day — as many as are rewarded (CW_PAID_DAY)
 db.execute("""CREATE TABLE IF NOT EXISTS clan_wars(id TEXT PRIMARY KEY, a TEXT, b TEXT, by_uid BIGINT, status TEXT, created REAL DEFAULT 0,
   done_at REAL DEFAULT 0, seed INTEGER DEFAULT 0, win INTEGER DEFAULT -1, result TEXT)""")
 db.execute("CREATE INDEX IF NOT EXISTS clan_wars_a ON clan_wars(a)")
@@ -6631,7 +7096,14 @@ def _mb_announce_text(g, n):
             + when + "\n"
             + f"👥 Участников: <b>{n}</b> из {g['max_n']}\n\n"
             + ("📋 <b>Условия</b>\n" + "\n".join(c) + "\n\n" if c else "")
-            + "<blockquote>Победителя выбирает честный жребий, а прокачка умений меняет шансы: от ×0,7 до ×1,5 (обычная прокачка — ×1). Класс и путь сами по себе преимущества не дают.</blockquote>")
+            + _mb_rule_note(g))
+
+def _mb_rule_note(g):
+    """v405: the fine print matches the battle that will really happen (the old lottery note is gone with the lottery)."""
+    if ((g["conds"] or {}).get("mode")) == "rooms":
+        return (f"<blockquote>Каждый боец проходит комнаты башни. На комнату — {MB_ROOM_LIMIT} секунд: не зачистил — выбыл. "
+                "Побеждает тот, кто продержится дольше всех.</blockquote>")
+    return "<blockquote>Честный бой: исход решает сама битва, без жребия и без подыгрывания.</blockquote>"
 
 def mb_new(user, body):
     try:
@@ -7065,7 +7537,7 @@ def mb_draw(gid):
                  + mb_prizes_text(g) + "\n\n"
                  + ("<blockquote>Честный бой: исход решает сама битва, без жребия и без подыгрывания — урон проходит как есть. Проверить, что результат не подменили, можно в игре: «Реплей бойни» → «Проверить протокол».</blockquote>"
                   if extra.get("mode") == "fair" else
-                  "<blockquote>Жребий с учётом прокачки уже брошен. Проверить, что результат не подменили, можно в игре: «Реплей бойни» → «Проверить протокол».</blockquote>")),
+                  f"<blockquote>Каждый проходит комнаты башни, на комнату — {MB_ROOM_LIMIT} секунд. Проверить, что результат не подменили, можно в игре: «Реплей бойни» → «Проверить протокол».</blockquote>")),
            reply_markup={"inline_keyboard": [[{"text": "📺 Смотреть трансляцию", "url": app_link("mb_" + gid)}]]})
 
 def mb_tell_fighters(g, uids, start_at):
@@ -7321,6 +7793,11 @@ def mb_public(user):
     return 200, {"ok": True, "now": int(now * 1000), "games": [dict(g, joined=g["gid"] in mine) for g in games]}
 
 # ---- the bot's posts while the battle runs: one summary every 10 s while the crowd is big, every kill by name at the end
+def _mb_cls(p):
+    """v405: the class after the name in the results post: « · Шаман»."""
+    c = MB_CLS_RU.get(str(p.get("cls") or ""))
+    return f" · {c}" if c else ""
+
 def _mb_who(p):
     return mention(p["uid"], p["name"], p["username"])
 
@@ -7422,6 +7899,7 @@ def mb_progress(g):
         g = _mb_row(g["id"])
         mb_finish(g)
 
+MB_ROOM_LIMIT = 45   # seconds a room may last in «Комнаты» (Logic.mbRoomsRun)
 MB_CLS_RU = {"knight": "Рыцарь", "mage": "Маг", "necro": "Некромант", "gladiator": "Гладиатор", "samurai": "Самурай", "shaman": "Шаман", "executioner": "Палач", "fairy": "Фея", "pistoleer": "Пистольер", "candle": "Свечник"}
 _mb_font = None
 def mb_card_png(cls, name):
@@ -7499,11 +7977,11 @@ def mb_finish(g):
             kc[r[2]] = kc.get(r[2], 0) + 1
     tk = max(kc, key=lambda i: (kc[i], place_of.get(i, -1))) if kc else None
     tn = kc.get(tk, 0) if tk is not None else 0
-    rows = [f"{MB_MEDAL.get(i, f'{i}.')} {_mb_who(p)}" + (f" — {mb_prize_html(ps[i - 1])}" if i <= len(ps) else "") for i, p in enumerate(top, 1)]
+    rows = [f"{MB_MEDAL.get(i, f'{i}.')} {_mb_who(p)}{_mb_cls(p)}" + (f" — {mb_prize_html(ps[i - 1])}" if i <= len(ps) else "") for i, p in enumerate(top, 1)]
     cap = (f"🏆 <b>Итоги: {html_esc(cur['title'])}</b>\n\n"
-           f"Последним на ногах остался {_mb_who(w)}\n\n"
+           f"Последним на ногах остался {_mb_who(w)}{_mb_cls(w)}\n\n"
            + ("Призовые места:\n" if len(top) > 1 else "Приз:\n") + "\n".join(rows) + "\n\n"
-           + (f"🗡 Больше всех выбил: {_mb_who(proto['fighters'][tk])} — {tn} {plural_ru(tn, 'боец', 'бойца', 'бойцов')}\n\n" if tn > 0 else "")
+           + (f"🗡 Больше всех выбил: {_mb_who(proto['fighters'][tk])}{_mb_cls(proto['fighters'][tk])} — {tn} {plural_ru(tn, 'боец', 'бойца', 'бойцов')}\n\n" if tn > 0 else "")
            + f"👥 Бойцов было {N}. "
            + ("Честный бой: исход решила сама битва, без жребия." if proto.get("mode") == "fair"
               else "Честный бой в комнатах башни." if proto.get("mode") == "rooms"
@@ -7631,6 +8109,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", cache)
+        if ctype.startswith("application/json"):
+            self.send_header("X-Now", str(int(time.time() * 1000)))   # v410: the game's clock (rest timers) follows the server, not the phone
         try:
             self.end_headers()
             self.wfile.write(raw)
@@ -7729,6 +8209,8 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path == "/api/health":
             return self.send_json(200, {"ok": True})
+        if path == "/api/time":
+            return self.send_json(200, {"now": int(time.time() * 1000)})
         if path == "/api/notice":
             return self.send_json(*notice_get())
         if path == "/api/season":
@@ -7766,6 +8248,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(*partner_refs(u, urllib.parse.parse_qs(url.query)))
             if path == "/api/admin/partners":
                 return self.send_json(*admin_partners(u))
+            if path == "/api/admin/ads":
+                return self.send_json(*admin_ads(u))
+            if path == "/api/admin/partners2":
+                return self.send_json(*admin_partners2(u))
+            if path == "/api/admin/slice":
+                return self.send_json(*admin_slice(u))
             if path == "/api/raid":
                 return self.send_json(*raid_get(u, f, urllib.parse.parse_qs(url.query).get("ci", [""])[0]))
             if path == "/api/raid/stats":
@@ -7915,6 +8403,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/partner/enter": lambda: partner_attach_api(u, body),
             "/api/partner/withdraw": lambda: partner_withdraw(u),
             "/api/admin/partner": lambda: admin_partner_set(u, body),
+            "/api/admin/ads": lambda: admin_ads_set(u, body),
+            "/api/admin/partners2": lambda: admin_partner2_set(u, body),
             "/api/admin/partner/pay": lambda: admin_partner_pay(u, body),
             "/api/raid/hit": lambda: raid_hit(u, f, body),
             "/api/raid/join": lambda: raid_join(u, f, body),
@@ -7968,6 +8458,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/clan/unapply": lambda: clan_unapply(u, body),
             "/api/clan/expand": lambda: clan_expand(u, body),
             "/api/clan/decide": lambda: clan_decide(u, body),
+            "/api/clan/deputy": lambda: clan_deputy(u, body),
+            "/api/clan/chat": lambda: clan_chat_set(u, body),
             "/api/clan/daily": lambda: clan_daily(u, body),
             "/api/clan/leave": lambda: clan_leave(u, body),
             "/api/clan/kick": lambda: clan_kick(u, body),
@@ -8424,6 +8916,13 @@ def answer_inline(q):
     """The game's «Позвать чат в игру» / «@bot raid»: invite card + way to bring a boss into a chat.
     Prefer a cached photo_file_id; never upload during the query (Telegram drops slow answers).
     Fall back to an article so the query never shows empty results."""
+    qs = str(q.get("query") or "").strip()
+    if qs.startswith("sh_"):          # v406: a card the game prepared (boss group, clan, duel, friend invite)
+        res = _share_get(qs[3:40], (q.get("from") or {}).get("id"))
+        if res:
+            res = dict(res, title="Отправить карточку", description="Приглашение из еБашни")
+            tg("answerInlineQuery", inline_query_id=q["id"], cache_time=0, is_personal=True, results=[res])
+            return
     cap = ("🔥 <b>Зову в еБашню!</b>\nПиксельная башня, где герой сам дерётся, а ты одеваешь его и лезешь всё выше.\n\n"
            "👹 Хотите общего босса на весь чат? Добавьте бота — он покажет боссов, админ выберет, и весь чат бьёт наперегонки.")
     kb = {"inline_keyboard": [[{"text": "🎮 Играть", "url": app_link()}],
@@ -8836,6 +9335,10 @@ def handle_update(upd):
         return
     if upd.get("my_chat_member"):
         try:
+            _bot_chat_note(upd["my_chat_member"])     # v415: chats a player made the bot an admin of (for his clan)
+        except Exception as e:
+            log.warning("bot chat note: %s", e)
+        try:
             bot_rights(upd["my_chat_member"])
         except Exception as e:
             log.warning("my_chat_member: %s", e)
@@ -8931,7 +9434,18 @@ def handle_update(upd):
         return
     if text.startswith("/start") and msg.get("chat", {}).get("type") == "private" and msg.get("from"):
         fr = msg["from"]
-        ensure_player(fr)
+        was_new = ensure_player(fr)
+        # v405: /start <payload> — an ad link counts here; a friend's link that fell into the bot chat (an old Telegram, or
+        # t.me/<bot>?start=ref_<id>) still makes him the inviter, the same way the game would
+        pay = (text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else "")[:64]
+        if pay:
+            try:
+                if pay.startswith(("ref_", "duel_", "p_")):
+                    hello(fr, {"start_param": pay}, was_new, {})
+                else:
+                    ad_hit(fr["id"], pay, was_new)
+            except Exception as e:
+                log.warning("/start %s: %s", pay, e)
         with db_lock:
             db.execute("UPDATE players SET can_pm=1, notify=CASE WHEN notify_off=1 THEN notify ELSE 1 END WHERE id=?", (fr["id"],))
             db.commit()

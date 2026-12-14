@@ -40,7 +40,7 @@ function statMax(slot, k, ilvl, rar, fused) {
   return up(v) * 1.1 + 2;
 }
 
-function check(sv) {
+function check(sv, rwIl) {
   const out = [], add = (k, hard, msg) => out.push({ k, hard: !!hard, msg });
   const level = num(sv.level, 1), floor = num(sv.maxCleared), room = num(sv.room, 1);
   const st = sv.st || {}, wins = num(st.wins), sk = sv.skills || {};
@@ -65,7 +65,7 @@ function check(sv) {
   // v397: group and world bosses give items of the hero's LEVEL (grRoom(level) + 5), not of his floor — a climber who raids a lot
   // carries gear far above his record, honestly. The cap now takes that loot into account.
   let bossIl = 0; try { bossIl = (L && L.grRoom ? L.grRoom(Math.max(1, level)) : 0) + 5 + 2; } catch (e) {}
-  const lvlCap = Math.max(floor, room, bossIl) + 5;
+  const lvlCap = Math.max(floor, room, bossIl, num(rwIl)) + 5;   // v405: + the best item the server itself gave him (group boss pays by the group's boss)
   let worst = null;
   for (const it of inv) {
     if (!it || typeof it !== 'object') continue;
@@ -112,7 +112,7 @@ rl.on('line', line => {
   try {
     load();
     const q = JSON.parse(line);
-    if (q.op === 'check') r = check(q.save || {});
+    if (q.op === 'check') r = check(q.save || {}, q.rwIl);
     else if (q.op === 'canwin') r = canwin(q.save || {}, q.room | 0, Math.max(1, Math.min(8, q.seeds | 0 || 4)));
     else r = { error: 'op' };
   } catch (e) { r = { error: String(e && e.message || e) }; }
