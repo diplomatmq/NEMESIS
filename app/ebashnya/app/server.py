@@ -4258,7 +4258,15 @@ QUESTS_FIXED = [
     ("d_login",   1, "Зайти в игру",                    1,   {"skips": 1, "G": 1, "X": 1}),
     # v239: was the one-time «a_skip10»; daily now, so buying is worth it every day (100 stays a one-time achievement)
     ("d_skip10",  1, "Купить 10 пропусков отдыха за сегодня", 10, {"skips": 5, "G": 10, "X": 3, "cores": 2}),
+    # v423: the bot's name in the player's Telegram name — every day anew (who took it out gets nothing the next day)
+    ("d_nick",    1, "Вписать @ebashnyagame в своё имя в Telegram", 1, {"skips": 10}),
 ]
+NICK_TAG = "@ebashnyagame"
+_NICK_OK = {}    # uid → the name Telegram signed in the last initData has NICK_TAG (seen by quests_get / quests_claim)
+
+def _nick_note(user):
+    nm = ((user.get("first_name") or "") + " " + (user.get("last_name") or "")).lower()
+    _NICK_OK[user["id"]] = NICK_TAG in nm
 QPOOL = {
     "rooms": [
         ("d_win10",   1, "Пройти 10 комнат за сегодня",     10,  {"skips": 1, "G": 2, "X": 1}),
@@ -4441,7 +4449,7 @@ def _q_progress(uid):
             "d_elite3": ek, "d_elite5": ek, "d_boss1": bk, "d_boss2": bk, "d_share": hits, "a_channel": chan,
             "d_group": group, "d_wboss": wb, "d_fuse2": today("fuse"), "d_upg3": today("upg"), "d_items15": today("items"),
             "d_wheel": today("wheel"), "d_mb": max(today("mb"), mb_srv),
-            "a_invite1": invites, "a_invite3": invites, "a_skip1": bought, "d_skip10": bought_today, "a_skip100": bought, "a_duel10": dw}
+            "d_nick": 1 if _NICK_OK.get(uid) else 0, "a_invite1": invites, "a_invite3": invites, "a_skip1": bought, "d_skip10": bought_today, "a_skip100": bought, "a_duel10": dw}
 
 def _q_list(uid):
     day = q_day()
@@ -4462,6 +4470,7 @@ def _q_list(uid):
     return {"quests": out, "resetAt": int(q_day_start(day + 1) * 1000), "wbase": _qbase(uid), "ebase": _qbase_f(uid, "ekills"), "bbase": _qbase_f(uid, "bkills")}
 
 def quests_get(user):
+    _nick_note(user)
     with db_lock:
         v = _q_list(user["id"])
         db.commit()
@@ -4580,6 +4589,7 @@ def quests_claim(user, body):
     if not q:
         return 400, {"ok": False, "reason": "quest"}
     uid = user["id"]
+    _nick_note(user)
     if qid == "a_channel" and _chan_member(uid) is False:   # took the check and left the channel: back to the start
         with db_lock:
             db.execute("DELETE FROM kv WHERE k IN (?,?)", (f"chan:{uid}", f"chan_p:{uid}"))
@@ -5746,6 +5756,9 @@ def clan_get(user, cid):
         v["members"] = _clan_members(c, user["id"])          # v289: any clan can be opened, with its own top of players
         v["applied"] = bool(db.execute("SELECT 1 FROM clan_apps WHERE pk=?", (f"{c['id']}:{user['id']}",)).fetchone())
         v["perk"] = CLAN_PERK[v["lv"]]
+        ch = _clan_chat_get(c["id"])     # v425: the clan's chat / channel is shown on its card to everyone («Подробнее»)
+        if ch and ch.get("url"):
+            v["chat"] = {"title": ch.get("title") or "", "url": ch.get("url") or "", "kind": ch.get("type") or ""}
         db.commit()
     return 200, dict(v, ok=True)
 
@@ -7498,7 +7511,7 @@ def mb_draw(gid):
             if rooms and RR and RR.get("uids") == [p["uid"] for p in parts]:
                 # v290 «Комнаты»: the order is the honest fight's (who fell first, the duel's loser, the duel's winner)
                 order, seed = RR["order"], rseed
-                extra = {"mode": "rooms", "level": 150 if late else 30, "rooms": RR.get("rooms") or [], "fin": RR.get("fin")}
+                extra = {"mode": "rooms", "level": 150 if late else 30, "rooms": RR.get("rooms") or [], "fin": RR.get("fin"), "rv": RR.get("rv", 0)}
                 if RR.get("T"):     # v296: real time — each falls when his own fight ends, the final when the last two are left
                     extra.update({"T": RR["T"], "d0": RR.get("d0", 0)})
             elif fair and RR and RR.get("uids") == [p["uid"] for p in parts]:
@@ -7680,6 +7693,7 @@ def _mb_snapshot(gid):
         c["T"] = proto.get("T") or mb_timeline(len(proto["fighters"]))[1]
         c["d0"] = proto.get("d0")
         c["mode"], c["level"], c["fin"] = proto.get("mode", "arena"), proto.get("level", 30), proto.get("fin")
+        c["rv"] = proto.get("rv", 0)
         c["log"] = json.loads(g["log"]) if g["log"] else None
     _mb_cache[gid] = c
     return c
@@ -7703,6 +7717,7 @@ def mb_state(user, q):
         out["mode"], out["level"] = "rooms", c.get("level", 30)
         if c.get("d0") is not None:
             out["rt"] = 1           # v296: the rooms play in real time
+        out["rv"] = c.get("rv", 0)  # v426: the rules the battle was fought by (2: classes evened out, rage in the final) — an old one replays the old way
         if c.get("fin"):
             out["fseed"] = c["fin"].get("seed")
             Tn = c.get("T") or []
