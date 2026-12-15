@@ -8814,7 +8814,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='417';
+const APP_VER='418';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -11464,12 +11464,25 @@ function clanSection(){
     ${my.length?`<p class="note">Твоя заявка ждёт ответа главы. Подать новую можно, когда ответят или если отзовёшь эту.</p>`:''}
     <div class="row" style="margin-top:8px"><input id="clanQ" class="ninput" maxlength="20" placeholder="Название клана" value="${esc(clanQ)}" style="flex:1;min-width:0"><button class="btn" data-act="clan-search">Найти</button></div>
     <b class="dhead">${clanFound?'Найдено':'Лучшие кланы'} <small>нажми, чтобы открыть</small></b>${found?`<ol class="lb">${found}</ol>`:'<p class="note">Ничего не найдено.</p>'}${adm}</div>`;}
+/* v418: the clan name is checked right in the field by the same rule the server keeps in _CLAN_NAME — letters
+   (Cyrillic or Latin), digits, space, «_» and «-», 3..20 characters, and it must start and end with a letter or a
+   digit. A name that breaks the rule is never sent: the field shows why and «Создать» stays off. */
+const CLAN_NAME_RE=/^[0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё _-]{1,18}[0-9A-Za-zА-Яа-яЁё]$/;
+const clanNorm=v=>String(v==null?'':v).replace(/\s+/g,' ').trim();   // as on the server: runs of spaces become one, the ends are cut
+function clanNameErr(nm){if(nm.length<3)return'Название — от 3 до 20 символов';if(!CLAN_NAME_RE.test(nm))return'Только буквы, цифры, пробел, «_» и «-»; начать и закончить — буквой или цифрой';return'';}
+function clanNameHint(){const i=$('clanName'),h=$('clanNameHint'),b=$('clanCreateBtn');if(!i)return false;
+  const err=clanNameErr(clanNorm(i.value));
+  if(h)h.textContent=err;
+  if(b){b.disabled=!!err;b.style.opacity=err?'.5':'';}
+  return !err;}
 function clanNewModal(){const E=CLAN.emblems||[];clanEmb=clanEmb||E[0];
-  openModal(`<div class="sheet px px-gold"><h3>Новый клан</h3><p class="note">Название — от 3 до 20 букв и цифр. Стоимость: <b>${fmtN(CLAN.cost)}</b> золота (у тебя ${fmtN(S.gold)}).</p>
-    <input id="clanName" class="ninput" maxlength="20" placeholder="Название" style="width:100%;box-sizing:border-box">
+  openModal(`<div class="sheet px px-gold"><h3>Новый клан</h3><p class="note">Название — от 3 до 20: буквы, цифры, пробел, «_» и «-». Стоимость: <b>${fmtN(CLAN.cost)}</b> золота (у тебя ${fmtN(S.gold)}).</p>
+    <input id="clanName" class="ninput" maxlength="20" placeholder="Название" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%;box-sizing:border-box">
+    <p class="note" id="clanNameHint" style="margin:4px 0 0;min-height:1em"></p>
     <b class="dhead">Эмблема</b><div class="clembs">${E.map(e=>`<button class="clemb-b${e===clanEmb?' on':''}" data-act="clan-emb" data-e="${e}">${e}</button>`).join('')}</div>
-    <div class="row"><button class="btn gold" data-act="clan-create">Создать</button><button class="btn" data-act="close">Отмена</button></div></div>`);}
-async function clanCreate(){const nm=(($('clanName')||{}).value||'').trim();if(nm.length<3){toast('Название — от 3 букв',null);return;}
+    <div class="row"><button class="btn gold" id="clanCreateBtn" data-act="clan-create">Создать</button><button class="btn" data-act="close">Отмена</button></div></div>`);
+  const nmF=$('clanName');if(nmF){nmF.oninput=clanNameHint;clanNameHint();try{nmF.focus();}catch(e){}}}
+async function clanCreate(){const nm=clanNorm((($('clanName')||{}).value)||'');const bad=clanNameErr(nm);if(bad){toast(bad,null);return;}
   if(S.gold<CLAN.cost){toast('Не хватает золота',UI.coin);return;}
   await cloudFlush();let r=null;try{r=await EmberNet.clanCreate(nm,clanEmb);}catch(e){}
   if(!r||!r.ok){toast({name:'Такое название не подходит: только буквы, цифры, пробел и дефис',taken:'Клан с таким названием уже есть',level:`Клан можно создать с ${CLAN.lv} уровня`,gold:'Не хватает золота (сервер видит последнее сохранение — попробуй через минуту)',inclan:'Ты уже в клане',review:'Аккаунт на проверке'}[r&&r.reason]||'Не вышло создать клан',null);return;}
