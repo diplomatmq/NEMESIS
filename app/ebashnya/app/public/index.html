@@ -3486,6 +3486,7 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   N.giftFind=q=>call('/gift/find'+(q?'?q='+encodeURIComponent(q):''));N.giftSend=o=>call('/gift/send',o);N.giftTake=seen=>call('/gift/take',{seen:seen||0});
   N.starsBuy=(item,n,extra)=>call('/stars/buy',Object.assign({item,n},extra||{}));
   /* v216: a skip carries a one-time key, so a retry after a lost answer is never charged twice; no answer in 15 s counts as none */
+  N.wheelSpin=()=>Promise.race([call('/wheel/spin',{}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),8000))]);   // v439
   N.fightGo=m=>Promise.race([call('/fight/go',{mode:m}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),8000))]);   // v432
   N.starsSkip=k=>Promise.race([call('/stars/skip',{x:1,n:k||''}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),15000))]);
   /* a prepared message carries the card and the "Войти в башню" button; plain share link is the fallback */
@@ -8867,7 +8868,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='436';
+const APP_VER='441';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -10983,9 +10984,17 @@ function drawWheel(t){
   wg.fillStyle='#e0414f';for(let k=0;k<7;k++)wg.fillRect(cx-4+Math.ceil(k*0.6),cy-R-12+k,9-Math.ceil(k*1.2),1);wg.fillStyle='#ff8a94';wg.fillRect(cx-3,cy-R-12,2,1);
   for(const c of targets){const cg=ctx2(c);cg.clearRect(0,0,W,H);cg.drawImage(WCV,0,0);}
 }
+// v439: in Telegram the SERVER spins the wheel (/api/wheel/spin) — it then knows a «Сброс отдыха» or «+1 уровень» for sure;
+// gold and experience come in the server's amounts. Without an answer there is no spin (a local roll would be one the server
+// does not know about). Outside Telegram (no cloud) the wheel rolls here as before.
+function wheelSrv(){return cloudOn()&&EmberNet.wheelSpin&&!isAdmin();}
 function autoSpin(){
-  if(WH.spinning)return;SFX.init();
+  if(WH.spinning||WH.asking)return;SFX.init();
+  if(wheelSrv()){WH.asking=true;EmberNet.wheelSpin().then(r=>{WH.asking=false;if(!r||!r.ok||!(r.k>=0&&r.k<WHEEL.length))return;
+      WH.srv={gold:r.gold,xp:r.xp};autoSpinTo(r.k);}).catch(()=>{WH.asking=false;});return;}
   let x=Math.random()*WTOT,k=0;for(;k<WHEEL.length;k++){x-=WHEEL[k].w;if(x<=0)break;}k=Math.min(k,WHEEL.length-1);
+  WH.srv=null;autoSpinTo(k);}
+function autoSpinTo(k){if(WH.spinning)return;
   const sl=WHEEL[k],target=sl.a0+(sl.a1-sl.a0)*(0.2+Math.random()*0.6);
   let to=-Math.PI/2-target;while(to<WH.ang+Math.PI*2*5)to+=Math.PI*2;
   Object.assign(WH,{spinning:true,from:WH.ang,to,t0:SC.time,prize:k,lastSlice:-1});
@@ -10996,8 +11005,8 @@ function spinDone(){
   S.st.wheel=(S.st.wheel||0)+1;
   switch(sl.id){
     case'none':msg='Колесо: пусто';cls='';break;
-    case'gold':case'gold3':{const g2=Math.round((20+room*6)*(sl.id==='gold3'?3:1));S.gold+=g2;S.st.goldTotal+=g2;msg=`Колесо: +${g2} золота`;SFX.play('coin');break;}
-    case'xp':{const xp=Math.round((18+room*7)*1.2),ups=L.grantXp(S,xp);msg=`Колесо: +${xp} опыта`+(ups.length?` · уровень ${S.level}!`:'');if(ups.length){SFX.play('level');onGearChanged();}cls='good';break;}
+    case'gold':case'gold3':{const g2=WH.srv&&WH.srv.gold>0?WH.srv.gold:Math.round((20+room*6)*(sl.id==='gold3'?3:1));S.gold+=g2;S.st.goldTotal+=g2;msg=`Колесо: +${g2} золота`;SFX.play('coin');break;}
+    case'xp':{const xp=WH.srv&&WH.srv.xp>0?WH.srv.xp:Math.round((18+room*7)*1.2),ups=L.grantXp(S,xp);msg=`Колесо: +${xp} опыта`+(ups.length?` · уровень ${S.level}!`:'');if(ups.length){SFX.play('level');onGearChanged();}cls='good';break;}
     case'reset':S.cdEnd=0;S.hpAfter=null;msg='Колесо: отдых сброшен — сразу в бой!';SFX.play('buff');cls='good';break;
     case'item':{const it=L.makeItem(Math.random,room,L.rollRarity(Math.random,[0,31,42,25,2]),null,S.uid++);const sold=addItem(it);msg=`Колесо: <span class="rc${it.rarity}">${esc(it.name)}</span>`+(sold?` (сумка полна · +${sold} зол.)`:'');icon=itemIcon(it.tid);SFX.play('loot');break;}
     case'x2':S.boost=2;msg='Колесо: следующая победа даст ×2';SFX.play('buff');break;

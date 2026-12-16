@@ -2431,6 +2431,8 @@ def _item_diff(old, new):
         if as_int(oa.get("fused"), 0, 999) != as_int(nb.get("fused"), 0, 999):
             return f"вещь {uid_}: изменилась глубина слияния", 0, 0, 0
         la, lb = oa.get("lock") or {}, nb.get("lock") or {}
+        if not la and isinstance(lb, dict) and nb.get("unique"):
+            la = lb      # v439: an old unique item without its eternal property gets one when the game loads (start())
         if not isinstance(la, dict) or not isinstance(lb, dict) or set(la) != set(lb) or \
                 any(_num(lb[k]) > _num(la[k]) * 1.001 + 0.1 for k in lb):      # normItem only ever scales it down
             return f"вещь {uid_}: изменилось вечное свойство", 0, 0, 0
@@ -2457,11 +2459,27 @@ def _item_diff(old, new):
     fresh = [it for u_, it in B.items() if u_ not in A]
     deep = max([as_int(it.get("fused"), 0, 999) for it in gone] or [0])
     need = sum(1 for it in fresh if as_int(it.get("fused"), 0, 999) > 0)
+    # v441: an item that came AND went between two saves (bought or dropped, then fused at once) is in neither save. Every
+    # item takes the next number of the save's counter (S.uid), so the numbers used since the stored save and not found in
+    # the new one are such items — they count as eaten by the fusion (and a fusion made of them may be one step deeper).
+    u_old = max(as_int(old.get("uid"), 0, 10**12), max(A) + 1 if A else 0)
+    u_new = as_int(new.get("uid"), 0, 10**12)
+    unseen = 0
+    if need:
+        if any(as_int(it.get("uid"), 0, 10**12) >= u_new for it in fresh if as_int(it.get("fused"), 0, 999) > 0):
+            return "номер новой сплавленной вещи больше счётчика вещей", 0, 0, 0   # the game numbers every item below S.uid
+        unseen = max(0, min(u_new - u_old, 50) - sum(1 for u_ in B if u_ >= u_old))
+        # and a shop item of the stored save that was bought and fused at once: gone from the shop, in neither bag
+        def shop_uids(sv):
+            sh = sv.get("shop") if isinstance(sv.get("shop"), dict) else {}
+            return {as_int(it.get("uid"), 0, 10**12) for it in (sh.get("items") if isinstance(sh.get("items"), list) else []) if isinstance(it, dict)}
+        so_, sn_ = shop_uids(old), shop_uids(new)
+        unseen += sum(1 for u_ in so_ - sn_ if u_ not in B and u_ < u_old)
     for it in fresh:
         f = as_int(it.get("fused"), 0, 999)
-        if f > deep + 1:
+        if f > deep + 1 + unseen // 2:
             return f"новая вещь со слиянием ×{f}, а глубже ×{deep} в тигле не было", 0, 0, 0
-    if need and len(gone) < 2 * need:
+    if need and len(gone) + unseen < 2 * need:
         return f"новых вещей после слияния {need}, а ушло всего {len(gone)}", 0, 0, 0
     salv = 0.0
     for it in gone:                       # what dismantling them could give (Logic.dismantle), ×1.05
@@ -2528,7 +2546,8 @@ def _eco_check(uid, old, new):
     wins_d = max(0, as_int(((new.get("st") or {}) if isinstance(new.get("st"), dict) else {}).get("wins"), 0, 10**9)
                  - as_int(((old.get("st") or {}) if isinstance(old.get("st"), dict) else {}).get("wins"), 0, 10**9))
     bl0 = prev.get("bl") if isinstance(prev.get("bl"), (int, float)) else 1.0
-    allow_l = min(5.0, bl0 + wins_d * 0.05)
+    bl0 += as_int(_kv_get(f"wlv:{uid}", 0), 0, 10**6)     # v439: wheel levels the server rolled before the first eco look
+    allow_l = max(bl0, min(5.0, bl0 + wins_d * 0.05))      # v439: the server's own wheel levels are kept whole
     wheel_lv = 0
     if gx > allow_x * ECO_HARD_X and as_int(new.get("level"), 1, 10**6) > as_int(old.get("level"), 1, 10**6):
         lv_n = as_int(new.get("level"), 1, 10**6)
@@ -2548,6 +2567,7 @@ def _eco_check(uid, old, new):
                       bd=round(max(0.0, allow_d - max(0, gd)), 1), bx=round(max(0.0, allow_x - max(0, gx)), 1),
                       bl=round(max(0.0, allow_l - wheel_lv), 2))
         _kv_set(f"eco:{uid}", json.dumps(st))
+        db.execute("DELETE FROM kv WHERE k=?", (f"wlv:{uid}",))
     strict = fights == 0          # v431: with no fight in between only the server's payouts and the hour's slack explain a gain
     if (gd > ECO_HARD_X * allow_d or (strict and gd > allow_d * 1.2)) and gd > 50:
         keep(False)
@@ -2576,10 +2596,13 @@ def _eco_check(uid, old, new):
               ("fuse", gone_n // 2 + 2), ("upg", 60), ("wheel", fights + 3), ("mb", 3),
               ("goldTotal", max(0, allow_w) * 1.2 + 1000))
     for k, lim in limits:
-        if k == "kills" and dst(k) > lim and isinstance(new.get("st"), dict):
+        if k == "kills" and dst(k) > fights * 40 + (10 if fights else 0) and isinstance(new.get("st"), dict):
             # v436: kills alone is no reason to throw a hero back — the clan war / raid viewers used to add their kills to
             # the hero's own counter. The server keeps only what the fights explain; the save goes through.
-            new["st"]["kills"] = as_int(so.get("kills"), 0, 10**12) + int(lim)
+            # v440: 40 a fight (+10), and NONE with no fight between two saves — before, +50 a save filled the kill quests
+            # without playing. A fight still running at a save loses nothing: its kills come with the next save, the one
+            # that brings the fight, and 40 a fight covers them.
+            new["st"]["kills"] = as_int(so.get("kills"), 0, 10**12) + int(fights * 40 + (10 if fights else 0))
             new["_rd"] = 1
             continue
         if dst(k) > lim:
@@ -2653,8 +2676,14 @@ def _paid_bypass(uid, old, new):
         sa = old.get("skills") if isinstance(old.get("skills"), dict) else {}
         sb = new.get("skills") if isinstance(new.get("skills"), dict) else {}
         drop = 0
+        # v437: the game gives every hero ONE free mastery reset (it marks the save «mNew289»). The server remembers that it
+        # has seen it (kv mnf:<uid>), so taking the mark out and putting it back does not make a second free reset.
+        m_free = False
+        if new.get("mNew289") and not old.get("mNew289") and not _kv_get(f"mnf:{uid}", ""):
+            m_free = True
+            _kv_set(f"mnf:{uid}", str(int(time.time())))
         for k, v in sa.items():
-            if str(k).startswith("m_") and as_int(new.get("level"), 1, 10**6) < 35:
+            if str(k).startswith("m_") and (m_free or as_int(new.get("level"), 1, 10**6) < 35):
                 continue                       # v381: mastery below level 35 is taken back by the game itself
             if k in sb:
                 drop += max(0, as_int(v, 0, 10**6) - as_int(sb.get(k), 0, 10**6))
@@ -2703,6 +2732,73 @@ def fight_go(user, body):
         _kv_set(f"ftk:{uid}", json.dumps(v))
         db.commit()
     return 200, {"ok": True}
+
+# ---- v439 the fortune wheel is spun by the SERVER. Before, the phone rolled it and the server could only guess (credits): a
+# «Сброс отдыха» the guess did not cover was lost (the next permit said «wait»), and a «+1 уровень» could get a save refused.
+# Now the game asks /api/wheel/spin after a won fight; the server rolls, applies what concerns it (rest reset → the next
+# permit comes at once; a level → a level credit; gold, experience, an item → the save's allowance) and tells the game what
+# came up. One spin per fight permit, from a bank of at most 6 (raid fights ask no permit).
+WHEEL_SRV = (("none", 20), ("gold", 26), ("reset", 1), ("xp", 19.4), ("none", 10), ("gold3", 9), ("item", 5), ("x2", 7),
+             ("legend", 0.6), ("level", 2))
+
+def wheel_spin(user, body):
+    uid, now = user["id"], time.time()
+    if not rate_ok(uid, "wheel"):
+        return 200, {"ok": False, "reason": "rate"}
+    with db_lock:
+        v = _ftk(uid) or {"n": 0, "u": 0, "c": 1.0}
+        try:
+            w = json.loads(_kv_get(f"whl:{uid}", "null") or "null") or {}
+        except ValueError:
+            w = {}
+        # a bank of spins: one more for every fight permit since the last spin, at most 6 (raid fights have no permit)
+        pn = as_int(v.get("n"), 0, 10**9)
+        if "n" not in w or pn < as_int(w.get("n"), 0, 10**9):
+            w = {"n": pn, "b": 3.0}
+        w["b"] = min(6.0, float(w.get("b") or 0) + (pn - as_int(w.get("n"), 0, 10**9)))
+        w["n"] = pn
+        if w["b"] < 1 and uid not in ADMIN_IDS:
+            _kv_set(f"whl:{uid}", json.dumps(w))
+            db.commit()
+            return 200, {"ok": False, "reason": "no_fight"}
+        w["b"] = max(0.0, w["b"] - 1)
+        tot = sum(x[1] for x in WHEEL_SRV)
+        x = random.random() * tot
+        k = 0
+        for k, (_, wt) in enumerate(WHEEL_SRV):
+            x -= wt
+            if x <= 0:
+                break
+        pid = WHEEL_SRV[k][0]
+        sv = _save_of(uid) or {}
+        room = max(1, as_int(sv.get("maxCleared"), 0, 10**7) + 1)      # the save may be a fight behind: the floor just won
+        out = {"ok": True, "k": k, "id": pid}
+        if pid in ("gold", "gold3"):
+            g = round((20 + room * 6) * (3 if pid == "gold3" else 1))
+            out["gold"] = g
+            _ecr_add(uid, g=g)
+        elif pid == "xp":
+            xp = round((18 + room * 7) * 1.2)
+            out["xp"] = xp
+            _ecr_add(uid, x=xp)
+        elif pid in ("item", "legend"):
+            _ecr_add(uid, i=1)
+        elif pid == "reset":
+            v["u"] = 0
+            _kv_set(f"ftk:{uid}", json.dumps(v))
+        elif pid == "level":
+            try:
+                e = json.loads(_kv_get(f"eco:{uid}", "null") or "null")
+            except ValueError:
+                e = None
+            if isinstance(e, dict):
+                e["bl"] = round(float(e.get("bl") or 0) + 1, 2)
+                _kv_set(f"eco:{uid}", json.dumps(e))
+            else:
+                _kv_set(f"wlv:{uid}", str(as_int(_kv_get(f"wlv:{uid}", 0), 0, 10**6) + 1))
+        _kv_set(f"whl:{uid}", json.dumps(w))
+        db.commit()
+    return 200, out
 
 def _ftk_skip(uid):
     """Caller holds db_lock. A rest skip was spent: the next permit may come at once."""
@@ -3319,6 +3415,7 @@ _rl_lock = threading.Lock()
 _rl_hits = collections.defaultdict(collections.deque)
 RL = {                       # action: (times, seconds)
     "post": (150, 60),
+    "wheel": (30, 60),       # v439: one spin per won fight
     "fightgo": (40, 60),     # v432: a fight permit; autofarm's catch-up asks one a second at most       # any request that changes something: far above what playing needs
     "giftfind": (40, 60),
     "duel_new": (10, 3600), "duel_direct": (1, 15), "duel_answer": (30, 60),
@@ -6980,9 +7077,32 @@ def nft_boss(user, body):
         _kv_set(dk, n + 1)
         _kv_set("nft:rolls", as_int(_kv_get("nft:rolls", 0), 0, 10**12) + 1)
         db.commit()
-        if random.random() * 100 >= nft_rate():
+        # v438: «/nft выдать ID» — the owner chose this player: his next boss that rolls at all drops a prize for sure
+        fq = _kv_get(f"nfq:{uid}", "")
+        forced = None
+        if fq:
+            try:
+                forced = json.loads(fq) or {}
+            except ValueError:
+                forced = {}
+        if forced is None and random.random() * 100 >= nft_rate():
             return 200, {"ok": True, "nft": None}
-        entry = _nft_take()
+        entry = None
+        if forced is not None:
+            st = nft_stock()
+            want = str(forced.get("pick") or "")
+            if want and want in st:
+                st.remove(want)
+                _nft_stock_set(st)
+                entry = want
+            else:
+                entry = _nft_take()
+            if entry is not None:
+                db.execute("DELETE FROM kv WHERE k=?", (f"nfq:{uid}",))
+                got = _nft_give(uid, room, f"Босс {room} этажа · назначено командой /nft выдать", _nft_split(entry))
+                return 200, {"ok": True, "nft": got}
+        else:
+            entry = _nft_take()
         if entry is None:
             # the roll hit, but no prizes are left this season
             _kv_set("nft:missed", as_int(_kv_get("nft:missed", 0), 0, 10**9) + 1)
@@ -7134,12 +7254,61 @@ def nft_command(msg):
         if low.startswith(("призы", "склад", "список", "pool", "stock")):
             st = nft_stock()
             return tg("sendMessage", chat_id=chat, disable_web_page_preview=True, text=f"Призов осталось разыграть: {len(st)}\n" + _stock_txt(st))
+        if low.startswith(("выдать", "give")):
+            # v438: /nft выдать ID [N] — this player's next boss (from floor 150, first time on the climb) drops a prize for
+            # sure: prize N from /nft призы, or a random one. The stock is not touched until then.
+            parts = rest.split()
+            try:
+                tid = int(parts[1])
+            except (IndexError, ValueError):
+                return tg("sendMessage", chat_id=chat, text="Так: /nft выдать 313686135 — следующий босс этого игрока (с 150 этажа, впервые на подъёме) точно даст приз.\n"
+                                                           "/nft выдать 313686135 3 — именно приз №3 из /nft призы.\n/nft отменить 313686135 — снять.")
+            if not db.execute("SELECT 1 FROM players WHERE id=?", (tid,)).fetchone():
+                return tg("sendMessage", chat_id=chat, text=f"Игрока с id {tid} нет в игре.")
+            st = nft_stock()
+            pick = ""
+            if len(parts) > 2:
+                try:
+                    i = int(parts[2]) - 1
+                    pick = st[i] if 0 <= i < len(st) else None
+                except ValueError:
+                    pick = None
+                if pick is None:
+                    return tg("sendMessage", chat_id=chat, text="Нет такого номера в /nft призы.")
+            if not st:
+                return tg("sendMessage", chat_id=chat, text="Призов не осталось — сначала /nft добавить Имя | ссылка")
+            _kv_set(f"nfq:{tid}", json.dumps({"pick": pick, "t": int(time.time()), "by": me}, ensure_ascii=False))
+            db.commit()
+            r = db.execute("SELECT room FROM players WHERE id=?", (tid,)).fetchone()
+            fl = as_int(r[0] if r else 0, 0, 10**7)
+            nxt = max(NFT_FLOOR, (fl // 50 + 1) * 50)
+            return tg("sendMessage", chat_id=chat, parse_mode="HTML", disable_web_page_preview=True,
+                      text=f"Готово: {_who(tid)}\nПриз: {html_esc(_nft_split(pick)[0]) if pick else 'случайный из запаса'}\n"
+                           f"Выпадет на его следующем боссе — ближайший {nxt} этаж (если он его ещё не проходил на подъёме).\n"
+                           f"Для игрока это будет обычное выпадение. Снять: /nft отменить {tid}")
+        if low.startswith(("отменить", "cancel")):
+            try:
+                tid = int(rest.split()[1])
+            except (IndexError, ValueError):
+                return tg("sendMessage", chat_id=chat, text="Так: /nft отменить 313686135")
+            had = _kv_get(f"nfq:{tid}", "")
+            db.execute("DELETE FROM kv WHERE k=?", (f"nfq:{tid}",))
+            db.commit()
+            return tg("sendMessage", chat_id=chat, text="Снял." if had else "У этого игрока ничего не назначено.")
         if low.startswith(("тест", "test")):
             got = _nft_give(me, 0, "Тестовая выдача командой /nft тест")
             return tg("sendMessage", chat_id=chat, text=f"Выдал тебе тестовое NFT «{got['name']}» (#{got['id']}). Открой игру → Задания → «Мои награды».")
         rows = db.execute("""SELECT d.id, d.uid, d.name, d.room, d.ts, d.status, p.name, p.username FROM nft_drops d
                              LEFT JOIN players p ON p.id=d.uid ORDER BY d.id DESC""").fetchall()
         rolls = as_int(_kv_get("nft:rolls", 0), 0, 10**12)
+        queued = [(int(k[4:]), v) for k, v in db.execute("SELECT k, v FROM kv WHERE k LIKE 'nfq:%'").fetchall() if k[4:].isdigit()]
+        queued_txt = ""
+        for q_uid, q_v in queued:
+            try:
+                q_pick = (json.loads(q_v) or {}).get("pick") or ""
+            except ValueError:
+                q_pick = ""
+            queued_txt += f"\n• {_who(q_uid)} — {html_esc(_nft_split(q_pick)[0]) if q_pick else 'случайный'}"
         rate, stock, missed = nft_rate(), nft_stock(), as_int(_kv_get("nft:missed", 0), 0, 10**9)
     when = lambda t: time.strftime("%d.%m %H:%M", time.gmtime(t + AC_TZ * 3600)) if t else "—"
     by_name, by_st = {}, {}
@@ -7153,12 +7322,13 @@ def nft_command(msg):
             f"Выпало всего: <b>{sum(1 for r in rows if r[3])}</b>" + (f" (и тестовых: {sum(1 for r in rows if not r[3])})" if any(not r[3] for r in rows) else "") + "\n"
             + ("".join(f"• {html_esc(k)}: {v}\n" for k, v in sorted(by_name.items(), key=lambda x: -x[1])) if rows else "")
             + f"\nЖдут вывода: <b>{by_st.get('pending', 0)}</b> · выдано: {by_st.get('done', 0)} · не выведено: {by_st.get('new', 0)}"
-            + (f" · отклонено: {by_st['rejected']}" if by_st.get("rejected") else ""))
+            + (f" · отклонено: {by_st['rejected']}" if by_st.get("rejected") else "")
+            + (f"\n\nНазначено командой (выпадет на следующем боссе):{queued_txt}" if queued_txt else ""))
     # room 0 is what «/nft тест» gives: no boss behind it
     where = lambda room: f"с босса {room} этажа" if room else "тестовая выдача"
     lines = [f"#{r[0]} {html_esc(r[2])} — {mention(r[1], r[6], r[7])}, {where(r[3])}, {when(r[4])} · {NFT_ST.get(r[5], r[5])}" for r in rows[:40]]
     tail = ("\n\nПоследние:\n" + "\n".join(lines)) if lines else ""
-    tail += "\n\nНастройки:\n/nft добавить Имя | ссылка — положить приз (можно несколько через «;»)\n/nft список Имя1; Имя2 — заменить все призы этими\n/nft призы — что осталось\n/nft убрать 2 — убрать приз по номеру\n/nft шанс 0.01\n/nft лимит 300\n/nft тест — выдать себе для проверки (призы не трогает)"
+    tail += "\n\nНастройки:\n/nft добавить Имя | ссылка — положить приз (можно несколько через «;»)\n/nft список Имя1; Имя2 — заменить все призы этими\n/nft призы — что осталось\n/nft убрать 2 — убрать приз по номеру\n/nft шанс 0.01\n/nft лимит 300\n/nft выдать ID — следующий босс игрока точно даст приз (ID N — приз №N)\n/nft отменить ID\n/nft тест — выдать себе для проверки (призы не трогает)"
     text = head + tail
     for i in range(0, len(text), 3900):
         tg("sendMessage", chat_id=chat, text=text[i:i + 3900], parse_mode="HTML", disable_web_page_preview=True)
@@ -8884,6 +9054,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/gift/take": lambda: gift_take(u, body),
             "/api/stars/skip": lambda: stars_skip(u, body),
             "/api/fight/go": lambda: fight_go(u, body),
+            "/api/wheel/spin": lambda: wheel_spin(u, body),
             "/api/luck": lambda: luck_spin(u, body),
             "/api/luck/info": lambda: luck_info(u),
             "/api/quests/claim": lambda: quests_claim(u, body),
