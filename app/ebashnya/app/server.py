@@ -311,7 +311,7 @@ def submit_score(user, body):
             reason = "too fast"
         if reason:
             log.warning("score refused for %s: room %s (prev %s): %s", user["id"], room, prev_room, reason)
-            return 422, {"ok": False, "reason": reason}
+            return 422, {"ok": False, "reason": "refused"}     # v429: no reason for the player
         # v385 W2: the tower's counters only ever go up — a client that reports a smaller number (an old copy, a reinstall)
         # cannot lower the record that is already there.
         level = max(level, p_lvl or 1)
@@ -655,8 +655,8 @@ def ref_claim(user):
         if skips:
             db.execute("UPDATE players SET skips=skips+? WHERE id=?", (skips, user["id"]))
             db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (user["id"], 0, "ref-skips", skips, time.time()))
-        if cores or gold:
-            _ecr_add(user["id"], g=gold, c=cores)
+        if cores or gold or dust:
+            _ecr_add(user["id"], g=gold, c=cores, d=dust)
         db.commit()
     return 200, {"skips": skips, "cores": cores, "gold": gold, "dust": dust}
 
@@ -761,6 +761,29 @@ def raid_reward(dmg, room, event):
     gold = int((120 + room * 18) * q * (1.3 if event else 1))
     return {"gold": gold, "cores": (1 if q >= 0.6 else 0) + (1 if q >= 1.2 else 0)}
 
+RAID_SIM_X = 1.8
+
+def _raid_cap(uid, boss, room):
+    """Caller holds db_lock. The most one try of this hero can do to this boss (simulated, cached for the day), or None."""
+    global AC_SAVE
+    if uid in ADMIN_IDS or not NODE or not boss:
+        return None
+    sv = _save_of(uid)
+    if not sv:
+        return 0
+    key = f"rcap:{uid}:{q_day()}:{boss}:{room}:{as_int(sv.get('level'), 1, 10**6)}"
+    got = _kv_get(key, "")
+    if got:
+        return as_int(got, 0, 10**15)
+    if AC_SAVE is None:
+        AC_SAVE = _ACWorker()
+    r = AC_SAVE.call({"op": "raidtry", "save": sv, "room": room, "boss": boss}, timeout=5)
+    if not r or "dmg" not in r:
+        return None
+    cap = int(as_int(r["dmg"], 0, 10**15) * RAID_SIM_X) + 1000
+    _kv_set(key, str(cap))
+    return cap
+
 def raid_hit(user, fields, body):
     now, day = time.time(), q_day()
     with db_lock:
@@ -784,6 +807,11 @@ def raid_hit(user, fields, body):
         # one 40 s try can't do more than ~3 average tries of the player's floor: forged numbers are cut
         # strong heroes do many times the average of their floor; only absurd numbers are cut
         dmg = min(as_int(body.get("dmg"), 0, 10**15), 15 * try_dmg(min(max(as_int(body.get("room"), 0, 100000), 1), room + 20)))
+        # v430: and never above what the hero the server holds does in one try (the game's engine, ×RAID_SIM_X slack)
+        cap = _raid_cap(user["id"], v.get("boss"), min(max(as_int(body.get("room"), 0, 100000), 1), room))
+        if cap is not None and dmg > cap:
+            log.warning("raid dmg cut for %s: %s -> %s", user["id"], dmg, cap)
+            dmg = cap
         why = None
         if is_flagged(user["id"]):
             dmg, why = 0, "review"
@@ -1793,7 +1821,7 @@ def partner_attach(uid, code, is_new=False):
         if gift.get("skips"):
             db.execute("UPDATE players SET skips=skips+? WHERE id=?", (gift["skips"], uid))
             db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, 0, "partner-welcome-skips", gift["skips"], time.time()))
-        _ecr_add(uid, g=gift.get("gold", 0), c=gift.get("cores", 0), i=1 if gift.get("weapon", 2) != -1 else 0)
+        _ecr_add(uid, g=gift.get("gold", 0), c=gift.get("cores", 0), i=1 if gift.get("weapon", 2) != -1 else 0, d=gift.get("dust", 0))
         db.commit()
         nm = db.execute("SELECT name FROM players WHERE id=?", (p[0],)).fetchone()
         sname = db.execute("SELECT note FROM partners WHERE uid=?", (p[0],)).fetchone() if p[0] < 0 else None
@@ -2308,12 +2336,12 @@ def _restart_hero(uid, new, old_raw):
 # so neither raises it). Between two saves it may grow by: the fights fought (each at most a boss's gold and a legendary item of
 # the floor), what the server itself paid (chat bosses, group bosses, duels, quests, the wheel of luck, gifts — counted in
 # ecr:<uid>) and a margin per hour for small things the phone pays alone (the daily wheel, chests). Cores likewise.
-ECO_SLACK_H = 10        # fights' worth of wealth per hour of real time on top
-ECO_HARD_X = 6          # this many times the allowance (and at least ECO_HARD_MIN fights' worth) is refused outright
+ECO_SLACK_H = 1         # v431: one luckiest fight's worth per hour on top (was 10): every legal source is a fight or a payout the server books
+ECO_HARD_X = 1.25       # v431: a quarter above the running allowance is refused (v429: 2×, before: 6× a fresh allowance at every save)
 ECO_HARD_MIN = 25
 _RVAL = (1, 2, 4, 8, 16)
 
-def _ecr_add(uid, g=0, c=0, i=0, u=0):
+def _ecr_add(uid, g=0, c=0, i=0, u=0, x=0, d=0):
     """Caller holds db_lock. Gold, cores, items and «gold units» of the wheel the server handed out, each with its time:
     a check counts what was paid from an hour before the previous save on, so a payment the phone books a save later
     is never missed (counting one twice only makes the check kinder)."""
@@ -2324,8 +2352,9 @@ def _ecr_add(uid, g=0, c=0, i=0, u=0):
     if not isinstance(e, list):
         e = []
     now = time.time()
-    e = [x for x in e if isinstance(x, list) and len(x) == 5 and now - x[0] < 2 * 86400][-400:]
-    e.append([now, max(0, int(g or 0)), max(0, int(c or 0)), max(0, int(i or 0)), max(0, int(u or 0))])
+    e = [r for r in e if isinstance(r, list) and len(r) in (5, 7) and now - r[0] < 2 * 86400][-400:]
+    # v430: + experience and dust the server paid (quests, bosses, clan wars, friends, partners) for their own allowances
+    e.append([now, max(0, int(g or 0)), max(0, int(c or 0)), max(0, int(i or 0)), max(0, int(u or 0)), max(0, int(x or 0)), max(0, int(d or 0))])
     _kv_set(f"ecr:{uid}", json.dumps(e))
 
 def _ecr_since(uid, t0):
@@ -2333,10 +2362,10 @@ def _ecr_since(uid, t0):
         e = json.loads(_kv_get(f"ecr:{uid}", "") or "[]")
     except ValueError:
         e = []
-    tot = [0, 0, 0, 0]
+    tot = [0, 0, 0, 0, 0, 0]          # gold, cores, items, wheel gold units, experience, dust
     for x in e if isinstance(e, list) else []:
-        if isinstance(x, list) and len(x) == 5 and x[0] >= t0:
-            for k in range(4):
+        if isinstance(x, list) and len(x) in (5, 7) and x[0] >= t0:
+            for k in range(len(x) - 1):
                 tot[k] += x[k + 1]
     return tot
 
@@ -2356,57 +2385,204 @@ def _eco_of(sv):
             "mu": max(uids or [0]), "f": as_int(st.get("wins"), 0, 10**9) + as_int(st.get("losses"), 0, 10**9),
             "room": as_int(sv.get("maxCleared"), 0, 10**6)}
 
+ECO_CAP_H = 4           # v431: the allowance saved up while away covers at most 4 h (autofarm plays at most 3 h of missed time)
+_DUST_RV = (1, 2, 4, 8, 16)
+_ITEM_FIXED = ("tid", "slot", "rarity", "demonic", "infernal", "unique", "legendSet")
+
+def _xp_need(lv):
+    return round(100 * 1.16 ** (lv - 1) + 25 * (lv - 1)) if lv <= 30 else round(8115 * (lv / 30) ** 2.2)
+
+_XPT = [0, 0]
+def _xp_total(sv):
+    """All experience a hero of this level and xp ever earned (cumulative table, grown on demand)."""
+    lv = as_int(sv.get("level"), 1, 6000)
+    while len(_XPT) <= lv:
+        _XPT.append(_XPT[-1] + _xp_need(len(_XPT) - 1))
+    return _XPT[lv] + as_int(sv.get("xp"), 0, 10**15)
+
+def _items_by_uid(sv):
+    out = {}
+    for it in sv.get("inv") if isinstance(sv.get("inv"), list) else []:
+        if isinstance(it, dict):
+            out[as_int(it.get("uid"), 0, 10**12)] = it
+    return out
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+def _item_diff(old, new):
+    """v430: what the items of a save may become from the stored one. Returns (violation | None, unpaid gold, unpaid dust,
+    dust from dismantled items). The game changes an item it keeps only by upgrading (up, may also fall back), reforging
+    (ilvl up), enchanting (mod/fx); its kind, colour, fusion depth and special flags never change. A fusion makes a NEW item
+    one level deeper than the deepest it ate, from at least two items. Stats of an item that was not upgraded or reforged
+    cannot grow. Upgrades and reforges cost gold and dust: their price is added to what the save must have paid."""
+    A, B = _items_by_uid(old), _items_by_uid(new)
+    gold = dust = 0.0
+    for uid_, nb in B.items():
+        oa = A.get(uid_)
+        if not oa:
+            continue
+        for k in _ITEM_FIXED:
+            if (oa.get(k) or 0) != (nb.get(k) or 0):
+                return f"вещь {uid_}: изменилось «{k}»", 0, 0, 0
+        if as_int(oa.get("fused"), 0, 999) != as_int(nb.get("fused"), 0, 999):
+            return f"вещь {uid_}: изменилась глубина слияния", 0, 0, 0
+        la, lb = oa.get("lock") or {}, nb.get("lock") or {}
+        if not isinstance(la, dict) or not isinstance(lb, dict) or set(la) != set(lb) or \
+                any(_num(lb[k]) > _num(la[k]) * 1.001 + 0.1 for k in lb):      # normItem only ever scales it down
+            return f"вещь {uid_}: изменилось вечное свойство", 0, 0, 0
+        ia, ib = as_int(oa.get("ilvl"), 1, 10**6), as_int(nb.get("ilvl"), 1, 10**6)
+        if ib < ia:
+            return f"вещь {uid_}: уровень упал", 0, 0, 0
+        ua, ub = as_int(oa.get("up"), 0, 999), as_int(nb.get("up"), 0, 999)
+        r = max(0, min(4, as_int(nb.get("rarity"), 0, 4)))
+        if ib > ia:                       # a reforge: its price (Logic.reforgeCost)
+            d, k = ib - ia, 1 + math.log(1 + max(0, ib - 100) / 150)
+            dust += d * _DUST_RV[r] * 0.6 * k
+            gold += d * 20 * (1 + r) * k
+        for n in range(ua, ub):           # the upgrades made since (Logic.upgradeCost)
+            dust += 7 * (n + 1) ** 1.5 * (1 + ib / 25) * (1 + r * 0.3)
+            gold += 40 * (n + 1) * (1 + ib / 10)
+        if ub <= ua and ib == ia and nb.get("upv2") == oa.get("upv2") and nb.get("st0") == oa.get("st0"):
+            sa, sb = oa.get("stats") or {}, nb.get("stats") or {}
+            for k, v in (sb.items() if isinstance(sb, dict) else []):
+                if _num(v) > _num(sa.get(k, 0)) * 1.001 + 1:
+                    return f"вещь {uid_}: «{k}» выросло без улучшения ({sa.get(k, 0)} → {v})", 0, 0, 0
+        if nb.get("mod") != oa.get("mod"):   # an enchantment (Logic.enchantCost)
+            dust += 20 * (1 + ib / 20)
+    gone = [it for u_, it in A.items() if u_ not in B]
+    fresh = [it for u_, it in B.items() if u_ not in A]
+    deep = max([as_int(it.get("fused"), 0, 999) for it in gone] or [0])
+    need = sum(1 for it in fresh if as_int(it.get("fused"), 0, 999) > 0)
+    for it in fresh:
+        f = as_int(it.get("fused"), 0, 999)
+        if f > deep + 1:
+            return f"новая вещь со слиянием ×{f}, а глубже ×{deep} в тигле не было", 0, 0, 0
+    if need and len(gone) < 2 * need:
+        return f"новых вещей после слияния {need}, а ушло всего {len(gone)}", 0, 0, 0
+    salv = 0.0
+    for it in gone:                       # what dismantling them could give (Logic.dismantle), ×1.05
+        r = max(0, min(4, as_int(it.get("rarity"), 0, 4)))
+        salv += _DUST_RV[r] * (1 + as_int(it.get("ilvl"), 1, 10**6) * 0.1) * (1.5 if it.get("unique") else 1) * (1 + as_int(it.get("up"), 0, 999) * 0.15) * 1.05 + 1
+    return None, gold, dust, salv
+
 def _eco_check(uid, old, new):
-    """Caller holds db_lock. Returns (hard message | None, soft message | None) for one save following another."""
+    """Caller holds db_lock. Returns (hard message | None, soft message | None) for one save following another.
+    v429: a running allowance (kv eco:<uid> = {t, bw, bc}) — it grows with the fights the save brings, the server's own
+    payouts and real time, and the save spends it. Before, every save got «3 luckiest fights» of its own and only ×6 of
+    the allowance was refused: a save sent by hand every few seconds added ~380 000 gold each, without end."""
     now = time.time()
     try:
         prev = json.loads(_kv_get(f"eco:{uid}", "") or "null")
     except ValueError:
         prev = None
     a, b = _eco_of(old), _eco_of(new)
-    snap = {"t": now}
-    # the very first look, and an old game turning its long-gone local stars into cores once: nothing to compare
     if new.get("starsMig") and not old.get("starsMig"):
-        _kv_set(f"eco:{uid}", json.dumps(snap))
+        _kv_set(f"eco:{uid}", json.dumps({"t": now}))
         return None, None
     if not isinstance(prev, dict):
         prev = {"t": now - 3600}         # the first look at this player: as if his last save were an hour ago
     dt = max(0.0, now - (prev.get("t") or now))
-    dg, dc, di, du = _ecr_since(uid, (prev.get("t") or now) - 3600)
+    # v429: the server's payouts since the previous look exactly — they stay in the running allowance until spent, so a payout
+    # the phone books a save later is still covered; the old hour of overlap would add the same payout at every save
+    dg, dc, di, du, dx, dd = _ecr_since(uid, prev.get("t") or now)
     room = max(a["room"], b["room"]) + 1
-    # the very best one fight can bring, everything lucky at once: a boss's gold on the best room type (×1.5) with +300% gold
-    # from gear, doubled by the «×2» of the wheel after it; a legendary dropping from the fight and another from the wheel
     gold_f = (8 + room * 3.2) * 0.65 * 1.15 * 4 * 1.5 * 4 * 2
     item_f = (3 + (room + 5) * 1.25) * 16
     per = gold_f + 2 * item_f
-    # fights as the save counts them, not limited by the time since the last save: a phone that played offline brings them all
-    # at once. Wins written in by hand are the anti-cheat's «+N побед за M мин» rule's business.
-    fights = max(0, b["f"] - a["f"])
-    allow_w = (fights + 3) * per + dg + di * item_f * 1.3 + du * gold_f + dt / 3600 * ECO_SLACK_H * per
-    gained = b["w"] - a["w"]
+    fights = max(0, b["f"] - a["f"])     # held to real time by the pace check (v428)
+    bw0 = prev.get("bw") if isinstance(prev.get("bw"), (int, float)) else per
+    bc0 = prev.get("bc") if isinstance(prev.get("bc"), (int, float)) else 0.0
+    capw = (ECO_CAP_H * 3600 / 30 + 20) * per          # v431: at most a fight every 30 s for 4 h, banked
+    # v431: a fight adds a quarter of the luckiest fight — about twice what the best-geared hero earns on average (measured:
+    # the luckiest is ~8× the average on every floor). The bank starts with one luckiest fight and gains one an hour, and an
+    # honest player's surplus banks up too, so a lucky drop is always covered; a forged one gets at most double the income.
+    allow_w = min(capw, bw0 + fights * per / 4 + dt / 3600 * ECO_SLACK_H * per) + dg + di * item_f * 1.3 + du * gold_f
+    bad, ugold, udust, salv = _item_diff(old, new)
+    if bad:
+        return bad, None
+    gained = b["w"] - a["w"] + ugold          # v430: an upgrade or reforge the save did not pay for counts as wealth
     new_items = 0
     if isinstance(new.get("inv"), list):
         new_items = sum(1 for it in new["inv"] if isinstance(it, dict) and as_int(it.get("uid"), 0, 10**12) > a["mu"])
     removed = max(0, a["n"] - (b["n"] - new_items))
-    allow_c = (fights + 3) * 7 + dc + removed * 3 + dt / 3600 * 20 + 20      # a floor boss gives up to 6
+    allow_c = min(ECO_CAP_H * 3600 / 30 * 7 + 20, bc0 + fights * 7 + dt / 3600 * 2) + removed * 3 + dc
     gc = b["c"] - a["c"]
-    _kv_set(f"eco:{uid}", json.dumps(snap))
-    def fmt(v):
-        return f"{int(v):,}".replace(",", " ")
-    span = _ac_dur(dt) if dt >= 1 else "мгновенно"
-    # the allowance already assumes every fight was the luckiest possible; only many times more than that is refused.
-    # Anything in between is only written to the log: an honest player is never refused or put on the anti-cheat list for it.
+    # v430: dust and experience have running allowances of their own, like gold
+    dust_f = (2 + room * 0.12) * 1.15 * 2 * 8 * 2.5
+    xp_f = (18 + room * 7 + room * room * 0.05) * 3 * 1.5 * 2 * 1.6 * 1.3 + (18 + room * 7) * 1.2
+    bd0 = prev.get("bd") if isinstance(prev.get("bd"), (int, float)) else dust_f
+    bx0 = prev.get("bx") if isinstance(prev.get("bx"), (int, float)) else xp_f / 4
+    capf = ECO_CAP_H * 3600 / 30 + 20
+    allow_d = min(capf * dust_f, bd0 + fights * dust_f / 4 + dt / 3600 * ECO_SLACK_H * dust_f) + dd + salv
+    allow_x = min(capf * xp_f, bx0 + fights * xp_f / 4 + dt / 3600 * ECO_SLACK_H * xp_f / 4) + dx * 1.6
+    gd = as_int((new.get("mats") or {}).get("dust") if isinstance(new.get("mats"), dict) else 0, -10**15, 10**15) \
+        - as_int((old.get("mats") or {}).get("dust") if isinstance(old.get("mats"), dict) else 0, -10**15, 10**15) + udust
+    gx = _xp_total(new) - _xp_total(old)
+    # v431: the fortune wheel after a won fight gives «+1 уровень» (2 % of spins) — a whole level with no experience. Those
+    # levels draw on credits of their own: 0.05 a fight (2.5× the odds), one to start, at most 5; what the experience
+    # allowance does not cover is taken as wheel levels, a level's experience each.
+    wins_d = max(0, as_int(((new.get("st") or {}) if isinstance(new.get("st"), dict) else {}).get("wins"), 0, 10**9)
+                 - as_int(((old.get("st") or {}) if isinstance(old.get("st"), dict) else {}).get("wins"), 0, 10**9))
+    bl0 = prev.get("bl") if isinstance(prev.get("bl"), (int, float)) else 1.0
+    allow_l = min(5.0, bl0 + wins_d * 0.05)
+    wheel_lv = 0
+    if gx > allow_x * ECO_HARD_X and as_int(new.get("level"), 1, 10**6) > as_int(old.get("level"), 1, 10**6):
+        lv_n = as_int(new.get("level"), 1, 10**6)
+        rest_x = gx - allow_x
+        while rest_x > 0 and wheel_lv < int(allow_l) and lv_n - wheel_lv > as_int(old.get("level"), 1, 10**6):
+            rest_x -= _xp_need(lv_n - 1 - wheel_lv)
+            wheel_lv += 1
+        gx = max(0, rest_x) + min(allow_x, gx)
+        if rest_x <= 0:
+            gx = min(gx, allow_x)
+    lvl_down = as_int(new.get("level"), 1, 10**6) < as_int(old.get("level"), 1, 10**6)
+    def keep(spend):
+        st = {"t": now, "bw": round(allow_w, 1), "bc": round(allow_c, 1), "bd": round(allow_d, 1), "bx": round(allow_x, 1),
+              "bl": round(allow_l, 2)}
+        if spend:
+            st.update(bw=round(max(0.0, allow_w - max(0, gained)), 1), bc=round(max(0.0, allow_c - max(0, gc)), 1),
+                      bd=round(max(0.0, allow_d - max(0, gd)), 1), bx=round(max(0.0, allow_x - max(0, gx)), 1),
+                      bl=round(max(0.0, allow_l - wheel_lv), 2))
+        _kv_set(f"eco:{uid}", json.dumps(st))
+    strict = fights == 0          # v431: with no fight in between only the server's payouts and the hour's slack explain a gain
+    if (gd > ECO_HARD_X * allow_d or (strict and gd > allow_d * 1.2)) and gd > 50:
+        keep(False)
+        return f"пыли +{int(gd)}, запас {int(allow_d)}", None
+    if (gx > ECO_HARD_X * allow_x or (strict and gx > allow_x * 1.2)) and gx > 100 and not lvl_down:
+        keep(False)
+        return f"опыта +{int(gx)} (ур. {old.get('level')} → {new.get('level')}), запас {int(allow_x)}", None
+    msg = None
     if gained > allow_w:
-        msg = f"богатство +{fmt(gained)} за {span} ({fights:.0f} боёв), можно до {fmt(allow_w)}"
-        if gained > ECO_HARD_X * allow_w and gained > ECO_HARD_MIN * per:
+        msg = f"богатство +{int(gained)} за {_ac_dur(dt) if dt >= 1 else 'мгновенно'} ({fights} боёв), запас {int(allow_w)}"
+        if gained > ECO_HARD_X * allow_w or (fights == 0 and gained > allow_w * 1.2 + 100):
+            keep(False)
             return msg, None
-        return None, msg
     if gc > allow_c:
-        msg = f"ядер +{fmt(gc)} за {span}, можно до {fmt(allow_c)}"
-        if gc > ECO_HARD_X * allow_c and gc > 200:
-            return msg, None
-        return None, msg
-    return None, None
+        m2 = f"ядер +{gc}, запас {int(allow_c)}"
+        if (gc > ECO_HARD_X * allow_c or (fights == 0 and gc > allow_c * 1.2)) and gc > 3:          # v431: was > 50 — five cores a save went through forever
+            keep(False)
+            return m2, None
+        msg = msg or m2
+    # v430: the counters the daily quests read can't run ahead of the fights and the gold either
+    so, sn = old.get("st") if isinstance(old.get("st"), dict) else {}, new.get("st") if isinstance(new.get("st"), dict) else {}
+    def dst(k):
+        return as_int(sn.get(k), 0, 10**12) - as_int(so.get(k), 0, 10**12)
+    gone_n = max(0, a["n"] - (b["n"] - new_items))
+    limits = (("kills", fights * 40 + 50), ("ekills", fights + 3), ("bkills", fights + 3), ("items", fights * 3 + new_items + 10),
+              ("fuse", gone_n // 2 + 2), ("upg", 60), ("wheel", fights + 3), ("mb", 3),
+              ("goldTotal", max(0, allow_w) * 1.2 + 1000))
+    for k, lim in limits:
+        if dst(k) > lim:
+            keep(False)
+            return f"счётчик {k} +{dst(k)}, можно {int(lim)}", None
+    keep(False)
+    _UNSPENT.setdefault(uid, {})[f"eco:{uid}"] = _kv_get(f"eco:{uid}", "")
+    keep(True)
+    return None, msg
 
 # ---- v257 pace check: wins, floors and levels can't grow faster than fights can be fought
 # A fight is followed by rest (rest_seconds() from level 20, from 60 s below — v247) unless a rest skip is spent, and every
@@ -2428,47 +2604,196 @@ def _rest_floor_s(level):   # v371: «level» is the floor now
     fl = max(1, level)                # v371: the floor the hero is on (record + 1): no rest on floor 1, full from floor 100
     return cfg * max(0.0, min(1.0, (fl - 1) / 99))
 
+_UNSPENT = {}            # v430: uid → {kv key: state before this save spent it}, put back if a later check refuses the save
+
+def _unspend(uid):
+    """Caller holds db_lock."""
+    for k, v in (_UNSPENT.pop(uid, None) or {}).items():
+        _kv_set(k, v)
+
+_SKID = {"t": 0, "ids": None}
+def _skill_ids():
+    """The skill ids of the game as it is now (from the anti-cheat worker, refreshed every 10 min). Empty if unknown —
+    then a skill taken out of a save is not counted (a renamed skill must never look like a free reset)."""
+    global AC_SAVE
+    if _SKID["ids"] is None or time.time() - _SKID["t"] > 600:
+        _SKID["t"] = time.time()
+        try:
+            if AC_SAVE is None and NODE:
+                AC_SAVE = _ACWorker()
+            r = AC_SAVE.call({"op": "ids"}, timeout=5) if AC_SAVE else None
+            if r and isinstance(r.get("skills"), list):
+                _SKID["ids"] = set(r["skills"])
+        except Exception:
+            pass
+    return _SKID["ids"] or set()
+
+def _paid_bypass(uid, old, new):
+    """Caller holds db_lock. v430: a class change, a path change and a skill reset are bought with stars on the server
+    (star_ledger «class» / «path» / «reset»). A save that does one of them with no such purchase in the last day is refused —
+    before, a save edited by hand did them for free. The first class and the first path are free in the game too."""
+    if uid in ADMIN_IDS:
+        return None
+    t0 = time.time() - 86400
+    def bought(what):
+        return db.execute("SELECT 1 FROM star_ledger WHERE uid=? AND what=? AND ts>?", (uid, what, t0)).fetchone() is not None
+    oc, nc = str(old.get("cls") or ""), str(new.get("cls") or "")
+    if oc and nc != oc and not bought("class"):
+        return f"класс {oc} → {nc} без покупки"
+    op, np_ = str(old.get("path") or ""), str(new.get("path") or "")
+    if op and np_ != op and nc == oc and not bought("path") and not bought("reset"):
+        return f"путь {op} → {np_} без покупки"
+    if nc == oc:
+        sa = old.get("skills") if isinstance(old.get("skills"), dict) else {}
+        sb = new.get("skills") if isinstance(new.get("skills"), dict) else {}
+        drop = 0
+        for k, v in sa.items():
+            if str(k).startswith("m_") and as_int(new.get("level"), 1, 10**6) < 35:
+                continue                       # v381: mastery below level 35 is taken back by the game itself
+            if k in sb:
+                drop += max(0, as_int(v, 0, 10**6) - as_int(sb.get(k), 0, 10**6))
+            elif k in _skill_ids():            # taken out entirely, though the game still has it
+                drop += as_int(v, 0, 10**6)
+        if drop > 2 and not bought("reset") and not bought("path"):
+            return f"очки навыков сняты ({drop}) без сброса"
+    return None
+
+# ---- v432 fight permits: the rest between fights is kept by the SERVER. Before a tower fight the game asks /api/fight/go;
+# the server answers yes only when the hero's rest is over (its own clock: rest by floor, clan perk, ×0.9), right after a
+# rest skip was spent (stars_skip clears it), or from a small credit for the wheel's «Сброс отдыха» (1 % of spins: credit
+# 0.03 a fight, one to start, at most 3). Each yes is a permit; a save may bring no more fights than permits since the
+# previous one (+3). A phone whose rest was zeroed by hand (F12) gets «wait N s» and its fights are not counted.
+FTK_GRACE_H = 48         # players who have never asked a permit keep the old time pace for this long after the update
+
+def _ftk(uid):
+    try:
+        v = json.loads(_kv_get(f"ftk:{uid}", "null") or "null")
+    except ValueError:
+        v = None
+    return v if isinstance(v, dict) else None
+
+def fight_go(user, body):
+    uid, now = user["id"], time.time()
+    if not rate_ok(uid, "fightgo"):
+        return 200, {"ok": False, "wait": 1}
+    with db_lock:
+        v = _ftk(uid) or {"n": 0, "u": 0, "c": 1.0}
+        if not _kv_get("ftk:t0", ""):
+            _kv_set("ftk:t0", str(now))
+        sv = _save_of(uid) or {}
+        fl = as_int(sv.get("maxCleared"), 0, 10**7) + 1
+        rest = _rest_floor_s(fl) * (1 - (clan_perk_of(uid).get("rest", 0) or 0) / 100) * 0.9
+        left = (v.get("u") or 0) - now
+        if left > 1.5 and uid not in ADMIN_IDS:
+            if (v.get("c") or 0) >= 1:
+                v["c"] = round(v["c"] - 1, 3)          # the wheel's «Сброс отдыха», or a clock a little off
+            else:
+                _kv_set(f"ftk:{uid}", json.dumps(v))
+                db.commit()
+                return 200, {"ok": False, "wait": int(left + 0.999)}
+        v["n"] = int(v.get("n") or 0) + 1
+        v["u"] = now + rest
+        v["c"] = round(min(3.0, (v.get("c") or 0) + 0.03), 3)
+        _kv_set(f"ftk:{uid}", json.dumps(v))
+        db.commit()
+    return 200, {"ok": True}
+
+def _ftk_skip(uid):
+    """Caller holds db_lock. A rest skip was spent: the next permit may come at once."""
+    v = _ftk(uid) or {"n": 0, "u": 0, "c": 1.0}
+    v["u"] = 0
+    _kv_set(f"ftk:{uid}", json.dumps(v))
+
+PACE_CAP_H = 0.25        # v431: at most 15 min of rest-paced fights saved up — with the app closed nobody fights, and autofarm's
+                         # catch-up spends a rest skip per fight (counted apart, star_ledger «skip-used»)
+
 def _pace_check(uid, old, new, old_ts):
-    """Caller holds db_lock. A refusal message, or None."""
+    """Caller holds db_lock. A refusal message, or None.
+    v428: a running allowance (kv pace:<uid> = {t, b}) instead of a fresh one at every save. It grows with real time
+    (one fight per rest ×PACE_X, at most PACE_CAP_H hours of it) and with the rest skips used, and every fight, floor
+    and level spends from it. Before, each save got PACE_PLUS fights and floors of its own on top of the time: a save
+    every few seconds (F12) climbed ~15 floors each, thousands an hour, while the client sent them as fast as it liked."""
     now = time.time()
     try:
         prev = json.loads(_kv_get(f"pace:{uid}", "null") or "null")
     except ValueError:
         prev = None
-    _kv_set(f"pace:{uid}", json.dumps({"t": now}))
     t0 = prev.get("t") if isinstance(prev, dict) else None
+    b0 = prev.get("b") if isinstance(prev, dict) else None
     if not t0:
-        # the first look: from the time the previous save was made (at least an hour back, at most a month)
-        ot = (old_ts or 0) / 1000 if (old_ts or 0) > 1e11 else (old_ts or 0)
-        t0 = now - max(3600, min(30 * 86400, now - ot if ot else 3600))
+        # the first look: from the server's own first sight of the player (the save's timestamp is the phone's word)
+        fs = db.execute("SELECT first_seen FROM players WHERE id=?", (uid,)).fetchone()
+        first = float((fs[0] if fs else 0) or now)
+        t0 = max(now - 30 * 86400, min(now - 3600, first))
     dt = max(0.0, now - t0)
-    a, b = _eco_of(old), _eco_of(new)
+    a, bb = _eco_of(old), _eco_of(new)
     lv = as_int(old.get("level"), 1, 10**6)
     rest = _rest_floor_s(as_int(old.get("maxCleared"), 0, 10**7) + 1) * (1 - (clan_perk_of(uid).get("rest", 0) or 0) / 100)   # v289: a clan's shorter rest
     if rest < 20:
+        _fk0 = _ftk(uid)
+        _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": float(PACE_PLUS), "k": int(_fk0.get("n") or 0) if _fk0 else None}))
         return None                     # the owner turned rest (almost) off: nothing to hold the pace by
     used = db.execute("SELECT COALESCE(SUM(n),0) AS used FROM star_ledger WHERE uid=? AND what='skip-used' AND ts>?",
-                      (uid, t0 - 120)).fetchone()[0] or 0
-    allow = dt / rest * PACE_X + int(used) + PACE_PLUS
-    fights = b["f"] - a["f"]
-    floors = b["room"] - a["room"]
+                      (uid, t0)).fetchone()[0] or 0
+    cap = PACE_CAP_H * 3600 / rest * PACE_X + PACE_PLUS
+    base = float(b0) if isinstance(b0, (int, float)) else float(PACE_PLUS)     # an old record (no «b» yet) starts with the old slack once
+    allow = min(cap, base + dt / rest * PACE_X) + int(used)
+    fights = bb["f"] - a["f"]
+    floors = bb["room"] - a["room"]
     levels = as_int(new.get("level"), 1, 10**6) - lv
+    # v432: fights against the permits the server gave since the previous save (the time pace stays as a second fence)
+    fk = _ftk(uid)
+    k0 = prev.get("k") if isinstance(prev, dict) and isinstance(prev.get("k"), (int, float)) else None
+    if fk is not None and k0 is not None:      # (the first look with permits only sets the starting count)
+        permits = int(fk.get("n") or 0) - int(k0)
+        if fights > permits + 3:
+            _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(min(cap, allow), 2), "k": int(fk.get("n") or 0) - max(0, permits)}))
+            return f"боёв +{fights} без разрешения сервера (разрешений {max(0, permits)})"
+    elif uid not in ADMIN_IDS:
+        try:
+            t0f = float(_kv_get("ftk:t0", "0") or 0)
+        except ValueError:
+            t0f = 0
+        if t0f and now - t0f > FTK_GRACE_H * 3600 and fights > 3:
+            return f"боёв +{fights} без разрешений сервера"
+    kk = int(fk.get("n") or 0) if fk is not None else None
     def span():
         return ("за " + _ac_dur(dt)) if dt >= 1 else "мгновенно"
+    why = None
     if fights > allow:
-        return f"боёв +{fights} {span()}, можно не больше {int(allow)}"
-    if floors > allow + 5:
-        return f"этажей +{floors} {span()}, можно не больше {int(allow) + 5}"
-    if levels > allow * 5 + 5:
-        return f"уровней +{levels} {span()}"
+        why = f"боёв +{fights} {span()}, можно не больше {int(allow)}"
+    elif floors > allow + 5:
+        why = f"этажей +{floors} {span()}, можно не больше {int(allow) + 5}"
+    elif levels > allow * 5 + 5:
+        why = f"уровней +{levels} {span()}"
+    if why:
+        # a refused save spends nothing, but the time keeps counting from here
+        _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(min(cap, allow), 2)}))
+        return why
+    spent = max(fights, floors, 0)
+    _UNSPENT.setdefault(uid, {})[f"pace:{uid}"] = json.dumps({"t": now, "b": round(min(cap, allow), 2), "k": k0})
+    _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(max(0.0, min(cap, allow) - spent), 2), "k": kk}))
     return None
 
 _eco_soft = {}        # uid -> why the server refused his save; the anti-cheat check puts it on the list
 REFUSE_TELL_GAP = 3600   # the owners hear about one player's refused saves at most once an hour
 
+SAVE_BAD_TXT = "прогресс не прошёл проверку сервера"   # v429: the player is told no reason and no number — they were a recipe
+REFUSE_HIDE_N = 3       # v429: this many refused saves in a day hide the player from the tops (the owner decides on a ban)
+
 def _refused(uid, why):
     """Caller holds db_lock. A save was refused: the anti-cheat list gets the player with the reason, the owners get a message."""
     _eco_soft[uid] = "сервер не принял сохранение: " + why
+    try:
+        rc = json.loads(_kv_get(f"rfc:{uid}", "null") or "null")
+    except ValueError:
+        rc = None
+    day = q_day()
+    n = (rc.get("n", 0) if isinstance(rc, dict) and rc.get("d") == day else 0) + 1
+    _kv_set(f"rfc:{uid}", json.dumps({"d": day, "n": n}))
+    if n >= REFUSE_HIDE_N and uid not in ADMIN_IDS:
+        db.execute("UPDATE players SET flagged=1 WHERE id=?", (uid,))
+        why = why + f" — {n}-й отказ за сутки, игрок скрыт из топа"
     _kv_set(f"refused:{uid}", json.dumps({"t": time.time(), "why": why}, ensure_ascii=False))   # v257: for good (friend rewards)
     now = time.time()
     k = f"acn:{uid}"
@@ -2490,6 +2815,65 @@ def _refused(uid, why):
             except Exception as e:
                 log.info("refused-save notice: %s", e)
     threading.Thread(target=send, daemon=True).start()
+
+AC_SAVE = None          # v429: a worker of its own for the save check — the background one may be busy with long boss tries
+AC_SAVE_KINDS = {"stat", "ilvl", "points", "skill", "cls", "level", "inv", "wins"}
+
+def _forged_new(uid, old, new):
+    """Caller holds db_lock. The anti-cheat's hard findings the NEW save brings and the stored one did not have
+    (a forged item, item levels above anything earned, skill points above the level…), or None. Admins and what the owner
+    already cleared for this player pass. A worker that does not answer lets the save through (the background check still runs)."""
+    global AC_SAVE
+    if uid in ADMIN_IDS or not NODE:
+        return None
+    if AC_SAVE is None:
+        AC_SAVE = _ACWorker()
+    rw = 0
+    for t in ("gr_claims", "wb_claims", "cw_claims"):
+        try:
+            for (r,) in db.execute(f"SELECT reward FROM {t} WHERE uid=?", (uid,)).fetchall():
+                for m in _RWIL_RE.findall(str(r or "")):
+                    rw = max(rw, int(m))
+        except Exception:
+            pass
+    rn = AC_SAVE.call({"op": "check", "save": new, "rwIl": rw}, timeout=5)
+    if not rn:
+        return None
+    hn = {i["msg"] for i in rn.get("issues") or [] if i.get("hard") and i.get("k") in AC_SAVE_KINDS}
+    if not hn:
+        return None
+    ro = AC_SAVE.call({"op": "check", "save": old, "rwIl": rw}, timeout=5) or {}
+    ho = {i["msg"] for i in ro.get("issues") or [] if i.get("hard")}
+    fresh = sorted(hn - ho)
+    if not fresh:
+        return None
+    row = db.execute("SELECT status, cleared FROM ac_flags WHERE uid=?", (uid,)).fetchone()
+    if row and row[0] == "cleared":
+        kinds = {i["k"] for i in rn.get("issues") or [] if i.get("hard") and i["msg"] in fresh}
+        if kinds <= set((row[1] or "").split(",")):
+            return None
+    return "; ".join(fresh[:3])
+
+def _fresh_bad(uid, d):
+    """Caller holds db_lock. v430: what a hero that has just started (first save, «Новая игра») can have: a few floors and
+    levels, starting gold and gear, plus whatever the server itself paid him (welcome, partner gift) in the last two days."""
+    if uid in ADMIN_IDS:
+        return None
+    g, c, i, u, x, dd = _ecr_since(uid, time.time() - 2 * 86400)
+    st = d.get("st") if isinstance(d.get("st"), dict) else {}
+    mats = d.get("mats") if isinstance(d.get("mats"), dict) else {}
+    inv = d.get("inv") if isinstance(d.get("inv"), list) else []
+    checks = (("этаж", as_int(d.get("maxCleared"), 0, 10**7), 15), ("уровень", as_int(d.get("level"), 1, 10**6), 15),
+              ("победы", as_int(st.get("wins"), 0, 10**9), 40), ("золото", as_int(d.get("gold"), -10**15, 10**15), 20000 + g),
+              ("пыль", as_int(mats.get("dust"), 0, 10**15), 2000 + dd), ("ядра", as_int(mats.get("core"), 0, 10**12), 10 + c),
+              ("вещей", len(inv), 25 + i))
+    for name, v, lim in checks:
+        if v > lim:
+            return f"новый герой: {name} {v}, можно {lim}"
+    for it in inv:
+        if isinstance(it, dict) and (as_int(it.get("ilvl"), 1, 10**6) > 25 or as_int(it.get("fused"), 0, 999) > 0 or as_int(it.get("up"), 0, 999) > 3):
+            return f"новый герой: вещь {it.get('name') or it.get('tid')} ур. {it.get('ilvl')}"
+    return None
 
 def _save_impossible(d):
     """v246: a save no honest game can make is refused outright, not only reported. Only rules without exceptions:
@@ -2548,9 +2932,10 @@ def save_put(user, body):
             return 200, {"ok": 0, "wipe": w}
         # v385 W2: both refusals start in shadow — they only write to the log until the owner sets kv «w2:on» (see _w2_on).
         if lowered:
-            log.warning("gen lower%s for %s: %s < %s", " refused" if _w2_on() else " (only noted)", user["id"], gen, base_gen)
-            if _w2_on():
-                return 200, {"ok": 0, "score": cur[0] if cur else 0, "gen": base_gen}
+            # v430: an older generation never overwrites a newer hero (it was W2's shadow rule): before, it also slipped
+            # past every check. No penalty — an old phone that still holds the hero from before a restart is not a cheat.
+            log.warning("gen lower refused for %s: %s < %s", user["id"], gen, base_gen)
+            return 200, {"ok": 0, "score": cur[0] if cur else 0, "gen": base_gen}
         elif jumped:
             log.warning("gen jump%s for %s: %s > %s without a restart", " refused" if _w2_on() else " (only noted)", user["id"], gen, base_gen)
             if _w2_on():
@@ -2565,30 +2950,66 @@ def save_put(user, body):
             ac_enqueue(user["id"], time.time())          # the anti-cheat list gets him too
             # the copy the server holds is no better (saved before this rule): there is nothing honest to go back to
             srv_bad = bool(cur and _save_impossible(json.loads(cur[2]) if isinstance(cur[2], str) else {}))
-            return 200, {"ok": 0, "bad": bad, "stuck": 1 if srv_bad else 0}
-        if cur and gen == cur_gen:
+            return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 1 if srv_bad else 0}
+        # v430: a «Новая игра» (a newer generation back on the first floor) and the very first save of a player must look like
+        # a hero that has just started; every other save — whatever generation number it carries — is checked against the
+        # stored one. Before, a save with another «gen» skipped every check (with W2 in shadow it was only written to the log).
+        genuine_restart = bool(cur and gen > cur_gen and not lowered and not jumped)
+        if not cur or genuine_restart:
+            fresh_bad = _fresh_bad(user["id"], data)
+            if fresh_bad:
+                log.warning("new hero refused for %s: %s", user["id"], fresh_bad)
+                _refused(user["id"], fresh_bad)
+                db.commit()
+                return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
+            forged = _forged_new(user["id"], {}, data)      # v429: a brand-new hero's first save is checked for forged gear too
+            if forged:
+                log.warning("first save refused for %s: %s", user["id"], forged)
+                _refused(user["id"], forged)
+                db.commit()
+                return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
+        if cur and not genuine_restart:
             try:
                 old = json.loads(cur[2]) if isinstance(cur[2], str) else None
             except ValueError:
                 old = None
             if isinstance(old, dict):
-                hard, soft = _eco_check(user["id"], old, data)
-                if hard:
-                    db.commit()
-                    log.warning("save refused for %s: %s", user["id"], hard)
-                    _refused(user["id"], hard)
-                    db.commit()
-                    ac_enqueue(user["id"], time.time())
-                    return 200, {"ok": 0, "bad": hard, "stuck": 0}
-                if soft:
-                    log.info("economy (only noted): %s %s", user["id"], soft)
+                # v430: the pace first (it holds the fights the economy then trusts); an allowance spent by a check that
+                # passed is given back when a later check refuses the save (_UNSPENT)
+                _UNSPENT.pop(user["id"], None)
                 fast = _pace_check(user["id"], old, data, cur[1])
                 if fast:
                     log.warning("save refused for %s: %s", user["id"], fast)
                     _refused(user["id"], fast)
                     db.commit()
                     ac_enqueue(user["id"], time.time())
-                    return 200, {"ok": 0, "bad": fast, "stuck": 0}
+                    return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
+                hard, soft = _eco_check(user["id"], old, data)
+                if hard:
+                    _unspend(user["id"])
+                    log.warning("save refused for %s: %s", user["id"], hard)
+                    _refused(user["id"], hard)
+                    db.commit()
+                    ac_enqueue(user["id"], time.time())
+                    return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
+                if soft:
+                    log.info("economy (only noted): %s %s", user["id"], soft)
+                bypass = _paid_bypass(user["id"], old, data)
+                if bypass:
+                    _unspend(user["id"])
+                    log.warning("save refused for %s: %s", user["id"], bypass)
+                    _refused(user["id"], bypass)
+                    db.commit()
+                    ac_enqueue(user["id"], time.time())
+                    return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
+                forged = _forged_new(user["id"], old, data)
+                if forged:
+                    _unspend(user["id"])
+                    log.warning("save refused for %s: %s", user["id"], forged)
+                    _refused(user["id"], forged)
+                    db.commit()
+                    ac_enqueue(user["id"], time.time())
+                    return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
         restarted = bool(cur and gen > cur_gen and not lowered and not jumped)
         if restarted:
             _restart_hero(user["id"], data, cur[2])
@@ -2890,7 +3311,8 @@ import collections
 _rl_lock = threading.Lock()
 _rl_hits = collections.defaultdict(collections.deque)
 RL = {                       # action: (times, seconds)
-    "post": (150, 60),       # any request that changes something: far above what playing needs
+    "post": (150, 60),
+    "fightgo": (40, 60),     # v432: a fight permit; autofarm's catch-up asks one a second at most       # any request that changes something: far above what playing needs
     "giftfind": (40, 60),
     "duel_new": (10, 3600), "duel_direct": (1, 15), "duel_answer": (30, 60),
     "gr_new": (6, 600), "gr_join": (20, 60), "gr_public": (8, 600), "gr_start": (10, 60), "gr_kick": (20, 60),
@@ -4238,6 +4660,7 @@ def stars_skip(user, body=None):
         ok = cur.rowcount == 1
         if ok:
             db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, 0, "skip-used", 1, time.time()))
+            _ftk_skip(uid)
             if key:
                 db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES(?,?)", (f"skipn:{uid}", key))
         db.commit()
@@ -4610,7 +5033,7 @@ def quests_claim(user, body):
             db.commit()
             return 200, {"ok": False, "reason": "claimed"}
         rw = _q_reward(uid, q[4])
-        _ecr_add(uid, g=rw["gold"], c=rw["cores"])
+        _ecr_add(uid, g=rw["gold"], c=rw["cores"], x=rw["xp"])
         if rw["skips"]:
             db.execute("UPDATE players SET skips=skips+? WHERE id=?", (rw["skips"], uid))
             db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, 0, "quest-skips:" + qid, rw["skips"], time.time()))
@@ -5096,7 +5519,8 @@ def gr_claim(user, body):
         except ValueError:
             rw = {}
         if isinstance(rw, dict):
-            _ecr_add(uid, g=as_int(rw.get("gold"), 0, 10**12), c=as_int(rw.get("core"), 0, 10**6), i=1 if rw.get("item") else 0)
+            _ecr_add(uid, g=as_int(rw.get("gold"), 0, 10**12), c=as_int(rw.get("core"), 0, 10**6), i=1 if rw.get("item") else 0,
+                     x=as_int(rw.get("xp"), 0, 10**15), d=as_int(rw.get("dust"), 0, 10**12))
             db.commit()
     return 200, {"ok": True, "id": gid, "reward": rw}
 
@@ -5466,7 +5890,8 @@ def wb_claim(user, body):
         except ValueError:
             rw = {}
         if isinstance(rw, dict):
-            _ecr_add(uid, g=as_int(rw.get("gold"), 0, 10**12), c=as_int(rw.get("core"), 0, 10**6), i=1 if rw.get("item") else 0)
+            _ecr_add(uid, g=as_int(rw.get("gold"), 0, 10**12), c=as_int(rw.get("core"), 0, 10**6), i=1 if rw.get("item") else 0,
+                     x=as_int(rw.get("xp"), 0, 10**15), d=as_int(rw.get("dust"), 0, 10**12))
             db.commit()
     return 200, {"ok": True, "id": wid, "reward": rw}
 
@@ -6053,8 +6478,13 @@ def cw_list(user):
         rows = db.execute("""SELECT id, a, b, by_uid, status, created, done_at, seed, win, result FROM clan_wars WHERE (a=? OR b=?)
                              ORDER BY created DESC LIMIT 15""", (cid, cid)).fetchall()
         out = [_cw_brief(r, cid, uid) for r in rows if r[4] in ("pending", "done") or time.time() - r[5] < 86400]
+        # v433: the day's count (accepted battles count too) and, on a challenge to us, whether the challenger has used his up
+        for v in out:
+            if v.get("status") == "pending" and v.get("side") == 1:
+                v["them_day"] = 1 if _cw_today(v["a"]["id"]) >= CW_PER_DAY else 0
+        today = _cw_today(cid)
         db.commit()
-    return 200, {"ok": True, "wars": out, "min": CW_MIN, "per_day": CW_PER_DAY}
+    return 200, {"ok": True, "wars": out, "min": CW_MIN, "per_day": CW_PER_DAY, "today": today}
 
 def _cw_today(cid):
     d0 = q_day_start(q_day())
@@ -6081,7 +6511,7 @@ def cw_challenge(user, body):
         if db.execute("SELECT COUNT(*) FROM clan_wars WHERE a=? AND status='pending'", (cid,)).fetchone()[0] >= CW_OUT:
             return 200, {"ok": False, "reason": "many"}
         if _cw_today(cid) >= CW_PER_DAY and uid not in ADMIN_IDS:
-            return 200, {"ok": False, "reason": "day"}
+            return 200, {"ok": False, "reason": "day", "per_day": CW_PER_DAY}
         wid = secrets.token_hex(6)
         db.execute("INSERT INTO clan_wars(id, a, b, by_uid, status, created, seed) VALUES(?,?,?,?,?,?,?)",
                    (wid, cid, to, uid, "pending", time.time(), secrets.randbelow(2**31)))
@@ -6133,9 +6563,12 @@ def cw_answer(user, body):
             _tell(ca["leader"], f"🏳 <b>Вызов отклонён</b>\n\nКлан {cb['emblem']} «{_E(cb['name'])}» не принял битву.", ("Открыть клан", "clan"))
             return 200, {"ok": True, "status": "declined"}
         test = ca["leader"] in ADMIN_IDS or cb["leader"] in ADMIN_IDS or ca["leader"] <= BOT_UID0 or cb["leader"] <= BOT_UID0
-        if not test and (_cw_today(a) >= CW_PER_DAY or _cw_today(b) >= CW_PER_DAY):
+        if not test and _cw_today(b) >= CW_PER_DAY:
             db.commit()
-            return 200, {"ok": False, "reason": "day"}
+            return 200, {"ok": False, "reason": "day", "per_day": CW_PER_DAY}
+        if not test and _cw_today(a) >= CW_PER_DAY:          # v433: say whose limit it is — the challenger's
+            db.commit()
+            return 200, {"ok": False, "reason": "day_them", "per_day": CW_PER_DAY, "name": ca["name"]}
         fs = []
         for team, cid in ((0, a), (1, b)):
             for (m,) in db.execute("SELECT uid FROM clan_members WHERE clan=?", (cid,)).fetchall():
@@ -6251,7 +6684,8 @@ def cw_claim(user, body):
             rw = json.loads(r[0] or "{}")
         except ValueError:
             rw = {}
-        _ecr_add(uid, g=as_int(rw.get("gold"), 0, 10**12), c=as_int(rw.get("core"), 0, 10**6), i=1 if rw.get("item") else 0)
+        _ecr_add(uid, g=as_int(rw.get("gold"), 0, 10**12), c=as_int(rw.get("core"), 0, 10**6), i=1 if rw.get("item") else 0,
+                     x=as_int(rw.get("xp"), 0, 10**15), d=as_int(rw.get("dust"), 0, 10**12))
         db.commit()
     return 200, {"ok": True, "id": wid, "reward": rw}
 
@@ -8442,6 +8876,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/gift/send": lambda: gift_send(u, body),
             "/api/gift/take": lambda: gift_take(u, body),
             "/api/stars/skip": lambda: stars_skip(u, body),
+            "/api/fight/go": lambda: fight_go(u, body),
             "/api/luck": lambda: luck_spin(u, body),
             "/api/luck/info": lambda: luck_info(u),
             "/api/quests/claim": lambda: quests_claim(u, body),

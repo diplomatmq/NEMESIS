@@ -523,8 +523,11 @@ h2 small{font-size:11px;letter-spacing:.06em;color:var(--dim);text-transform:non
 /* the luck offer takes the log's place instead of growing it: a taller log squeezed the room down a whole pixel scale */
 .clog.hasluck:not(.fighting) .cl-lines{display:none}.clog.hasluck:not(.fighting) .bossline{font-size:0;gap:0}.clog.hasluck:not(.fighting) .bossline>img{display:none}
 .clog .luckbar{flex-basis:100%}.clog.hasluck .luckbar{margin:0;padding:4px 8px;font-size:11px;line-height:1.2;max-height:40px;overflow:hidden}
-.clog .skillbar{position:absolute;right:8px;top:50%;transform:translateY(-50%);left:auto;bottom:auto}
-.clog .skillbar div{width:26px;height:26px}.clog .skillbar img{width:16px;height:16px}
+/* v435: the skills sit in the room's bottom-right corner, big enough to tap */
+.stage .skillbar{left:auto;right:6px;bottom:6px;z-index:5;padding:5px;gap:6px;background:rgba(14,10,20,.9);box-shadow:0 0 0 2px var(--line),inset 0 0 0 1px #2a2336}
+.stage .skillbar:empty{display:none}
+.stage .skillbar div{width:36px;height:36px}.stage .skillbar img{width:22px;height:22px}
+.stage .skillbar .smt{padding:4px 6px;font-size:10px}
 /* title screen */
 .howto{display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--muted);line-height:1.4}.howto b{color:var(--text)}.howto p{margin:0}
 #title{position:fixed;inset:0;z-index:80;background:#07050a;display:flex;flex-direction:column;overflow:hidden}
@@ -634,7 +637,14 @@ h2 small{font-size:11px;letter-spacing:.06em;color:var(--dim);text-transform:non
 .tab .badge{position:absolute;top:3px;right:calc(50% - 20px);min-width:14px;height:14px;padding:0 3px;font-family:var(--f-num);font-size:9px;line-height:14px;background:var(--blood);color:#fff;box-shadow:0 0 0 2px var(--line)}
 .tab .badge.gold{background:linear-gradient(#ffe7a0,#f4c95d 55%,#c8902a);color:#3a2200;box-shadow:0 0 0 2px var(--line),0 0 8px 1px rgba(244,201,93,.75);animation:badgeGold 1.6s ease-in-out infinite}
 @keyframes badgeGold{0%,100%{box-shadow:0 0 0 2px var(--line),0 0 4px 0 rgba(244,201,93,.5)}50%{box-shadow:0 0 0 2px var(--line),0 0 10px 2px rgba(244,201,93,.95)}}
-.skillbar{position:absolute;left:10px;bottom:10px;display:flex;gap:4px;pointer-events:none}
+.skillbar{position:absolute;left:10px;bottom:10px;display:flex;gap:4px;pointer-events:none;align-items:center}
+/* v434 «Умения: сам / авто» */
+.skillbar .smt{pointer-events:auto;cursor:pointer;width:auto!important;height:auto!important;padding:3px 5px;font:9px var(--f-disp,monospace);color:#cbbfa8;background:#241a2e;box-shadow:0 0 0 2px var(--line);overflow:visible}
+.skillbar .smt.on{color:#1a0f08;background:#ffc04a;box-shadow:0 0 0 2px #a86a14}
+.skillbar.man div[data-id]{pointer-events:auto;cursor:pointer}
+.skillbar.man div.rd{box-shadow:0 0 0 2px #ffd040,inset 0 0 0 2px #6a4a10;animation:smRd 1s ease-in-out infinite}
+.skillbar.man div.q{box-shadow:0 0 0 2px #fff,inset 0 0 0 2px #ffd040}
+@keyframes smRd{50%{box-shadow:0 0 0 2px #ffefb0,inset 0 0 0 2px #a87a20}}
 .skillbar div{position:relative;width:30px;height:30px;display:grid;place-items:center;background:#1b1424;box-shadow:0 0 0 2px var(--line),inset 0 0 0 2px #3a2a40;overflow:hidden}
 .skillbar img{width:18px;height:18px;position:relative;z-index:1}
 .skillbar i{position:absolute;left:0;right:0;bottom:0;background:rgba(8,4,10,.72);z-index:2}
@@ -986,13 +996,14 @@ body{-webkit-font-smoothing:none;-moz-osx-font-smoothing:grayscale;font-smooth:n
       <div class="rinfo" id="rinfo"></div>
       <div class="stage" id="stage">
         <canvas id="cv" width="120" height="140"></canvas>
+        <div class="skillbar" id="skillbar"></div>
         <div class="bossbar" id="bossbar" hidden><div class="bn" id="bossName">КОРОЛЬ СКЕЛЕТОВ</div><div class="bb"><u id="bossLag"></u><i id="bossHp"></i></div></div>
         <div class="bossbar mybar" id="mybar" hidden><div class="bb"><u id="myLag"></u><i id="myHp"></i><b id="myHpT"></b></div><div class="bn" id="myName">ТЫ</div></div>
         <div id="bannerHost" hidden></div>
         <div id="skillcall" hidden></div>
         <button class="wheelbtn" id="wheelBtn" data-act="wheel" aria-label="Колесо фортуны: призы и шансы"><canvas class="wheelcv" width="150" height="158"></canvas></button>
       </div>
-      <div class="clog" id="clog"><div class="cl-lines" id="clLines"></div><div class="bossline" id="bossLine"></div><div class="skillbar" id="skillbar"></div></div>
+      <div class="clog" id="clog"><div class="cl-lines" id="clLines"></div><div class="bossline" id="bossLine"></div></div>
       <div class="actions">
         <button class="farm autob" id="btnAuto" aria-label="Автофарм"><img id="icoAuto" alt=""><span id="autoL">АВТО</span><i class="autoplus" id="autoPlus" title="Докупить пропуски" hidden>+</i></button>
         <button class="fight" id="btnFight"><i class="cdfill" id="cdFill"></i><span class="fl" id="fightL">СРАЖАТЬСЯ</span><span class="fs" id="fightS">КОМНАТА 1</span></button>
@@ -2483,8 +2494,11 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
     const h=f.hero;
     for(const id in h.sk){
       const s=h.sk[id],d=SKILLS[id],a=d.act,l=s.lvl; s.t-=dt; if(s.t>0) continue;
+      /* v434 «Умения: сам» — the hero waits for the player's tap (f.castQ[id] = until when the tap holds), the skill stays ready */
+      const tapped=f.manual&&f.castQ&&f.castQ[id]!=null;
+      if(f.manual){if(!tapped){s.t=0;continue;}if(f.t>f.castQ[id]){delete f.castQ[id];s.t=0;continue;}}
       const hpPct=h.hp/h.max;
-      if(a.when&&hpPct>a.when) continue;
+      if(a.when&&hpPct>a.when&&!tapped) continue;
       if(['strike','dash','multi','aoe','proj','volley','chain','meteor','aura'].includes(a.type)&&!ready.length) continue;
       if(!ready.length&&a.type!=='summon') continue; // only the opening summon goes off before enemies appear
       if(h.state==='attack') continue;
@@ -2532,7 +2546,7 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
           const cx=best.x,cy=best.y,sl=a.sleep(l)*(f.duel?0.5:1);for(const e of ready)if(Math.hypot(e.x-cx,e.y-cy)<a.r+e.r*0.5)f.pending.push({t:0.35,e,mult:a.mult(l),o:{magic:'arcane',aoe:1,stun:sl,slow:1,kb:0}});
           f.events.push({type:'skill',id,fx:'fsleep',x:cx,y:cy,r:a.r,dur:sl}); break;}
       }
-      if(used){s.t=s.cd;h.castT=Math.max(h.castT,0.25);h.castId=id;
+      if(used){s.t=s.cd;h.castT=Math.max(h.castT,0.25);h.castId=id;if(f.castQ)delete f.castQ[id];
         if(h.px&&h.px.skillShield&&a.type!=='shield'){h.shield=Math.min(h.max*0.25,(h.shield||0)+h.max*h.px.skillShield/100);h.shieldT=Math.max(h.shieldT||0,5);}
         if(id==='p_bladewhirl'&&h.px&&h.px.mirror){const l2=h.px.mirror;for(const sd of [-1,1]){const hp=Math.round(h.max*0.2);f.allies.push({kind:'clone',hp,max:hp,def:h.def*0.5,r:6,hitT:0,x:fcx(f,h.x+sd*12,0),y:h.y,atk:h.atk*(0.25+0.07*(l2-1)),aps:h.aps,life:6,atkT:0.15,face:sd,anim:0,state:'spawn',spawnT:0.2,hitAnim:0});}f.events.push({type:'mirror'});}}
       if(f.done) return;
@@ -3472,6 +3486,7 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   N.giftFind=q=>call('/gift/find'+(q?'?q='+encodeURIComponent(q):''));N.giftSend=o=>call('/gift/send',o);N.giftTake=seen=>call('/gift/take',{seen:seen||0});
   N.starsBuy=(item,n,extra)=>call('/stars/buy',Object.assign({item,n},extra||{}));
   /* v216: a skip carries a one-time key, so a retry after a lost answer is never charged twice; no answer in 15 s counts as none */
+  N.fightGo=m=>Promise.race([call('/fight/go',{mode:m}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),8000))]);   // v432
   N.starsSkip=k=>Promise.race([call('/stars/skip',{x:1,n:k||''}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),15000))]);
   /* a prepared message carries the card and the "Войти в башню" button; plain share link is the fallback */
   /* v406: the card always goes out pretty: shareMessage (Telegram 8.0+); where it is missing (desktop apps) the same card through
@@ -8852,7 +8867,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='427';
+const APP_VER='435';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -9366,9 +9381,21 @@ function enterRoom(room,mode){SC.room=buildRoom(room);BFX.length=0;SC.fx=SC.fx.f
 /* v307/v308: each loss in a row on the same floor makes its monsters 18% weaker (health and damage): the 2nd try ×0.82,
    3rd ×0.64, 4th ×0.46, 5th ×0.28, then ×0.1 — a floor (bosses too) takes 1–5 tries, never 10+ */
 function pityDiff(room){const F=S.fails;return F&&F.r===room&&F.n>0?Math.max(0.1,1-0.18*F.n):1;}
+/* v432: a tower fight needs the server's permit — the rest is kept on the server, so a phone whose rest was zeroed by hand
+   fights nothing that counts. Asked once per fight; «wait N s» puts the real rest back on the button. */
+let fightGoOk=false,fightGoPending=false;
+function fightGoNeeded(mode){return (mode==='progress'||mode==='farm')&&cloudOn()&&EmberNet.fightGo&&!isAdmin();}
 function startFight(mode,room,xopts){
   if(fight||busy||(cdLeft()>0&&mode!=='raid'))return;
   if(!S.cls||clsGone()){classPicker(true);return;}
+  if(fightGoNeeded(mode)&&!fightGoOk){if(fightGoPending)return;fightGoPending=true;
+    const ask=(tries)=>EmberNet.fightGo(mode).then(r=>{fightGoPending=false;
+        if(r&&r.ok){fightGoOk=true;startFight(mode,room,xopts);return;}
+        if(r&&r.wait){S.cdStart=gNow();S.cdEnd=gNow()+r.wait*1000;persist();updateFightBtn();toast(`Отдых ещё идёт · ${r.wait} с`,null);return;}
+        toast('Нет связи с сервером — бой не начат',null);})
+      .catch(()=>{if(tries<2){setTimeout(()=>ask(tries+1),1200);return;}fightGoPending=false;toast('Нет связи с сервером — бой не начат',null);});
+    ask(0);return;}
+  fightGoOk=false;
   SFX.init();
   const begin=()=>{
     const hs=stats(),pf=mode==='progress'&&!xopts&&!curOpts()?pityDiff(room):1,f=L.createFight(hs,room,mode,Math.random,xopts||curOpts()||(pf<1?{pity:pf}:null));
@@ -9887,7 +9914,7 @@ function autoAfter(res){if(!AUTO.on||(res.mode!=='progress'&&res.mode!=='farm'))
   AUTO.fails++;if(AUTO.fails>=2)autoStop(`Автофарм остановлен: два поражения подряд на комнате ${res.room}`);}
 let autoSkipping=false,autoAt=0,autoSkipAt=0;const AUTO_GAP=1250;
 /* catching up: wait for the skip (and its pacing) instead of burning the missed time on a resting hero */
-const autoHeld=()=>autoSkipping||(AUTO.on&&cdLeft()>0&&Date.now()<autoSkipAt);
+const autoHeld=()=>autoSkipping||fightGoPending||(AUTO.on&&cdLeft()>0&&Date.now()<autoSkipAt);   // v432: waiting for the fight permit too
 function autoTick(){if(!AUTO.on||!S||!S.cls)return;
   const m=$('modal');if(titleOn||duel||fight||busy||(!m.hidden&&m.dataset.lock))return;
   if(cdLeft()>0){
@@ -10681,12 +10708,24 @@ function choicePending(){if(!S||!S.cls)return false;if(!S.path&&S.level>=L.pathL
 function updateBadge(){const ch=choicePending(),hb=document.querySelector('.tab[data-tab="hero"]');if(hb)hb.classList.toggle('choice',ch);
   for(const [id,n] of [['hero',ch?(L.skillPoints(S)||'!'):L.skillPoints(S)],['quest',questsReady()+((typeof NFTS!=='undefined'&&NFTS)?NFTS.filter(x=>x.status==='new').length:0)],['path',worldBadge()]]){const b=document.querySelector(`.tab[data-tab="${id}"]`);if(!b)continue;let el=b.querySelector('.badge');if(n==='!'||n>0){if(!el){el=document.createElement('span');el.className='badge';b.appendChild(el);}el.textContent=n;el.classList.toggle('gold',id==='hero'&&ch);}else if(el)el.remove();}}
 let skillbarKey='';
+/* v434 «Умения: сам» — only the tower's own fights (not autofarm, raids, group or world bosses): the hero casts a skill when its
+   icon is tapped and otherwise waits; «авто» — as before. The choice is kept in the save (S.skMan). */
+const skManFight=()=>!!(fight&&!fight.f.done&&(fight.mode==='progress'||fight.mode==='farm')&&!fight.f.raid&&!AUTO.on);
 function updateSkillbar(){
   const bar=$('skillbar');if(!bar)return;const sk=fight&&!fight.f.done?fight.f.hero.sk:GRS&&GRS.me>=0&&!GRS.D.done&&GRS.D.F[GRS.me].hero.hp>0?GRS.D.F[GRS.me].hero.sk:null;
-  const key=sk?Object.keys(sk).join(','):'';
-  if(key!==skillbarKey){skillbarKey=key;bar.innerHTML=sk?Object.keys(sk).map(id=>`<div><img src="${SKI[L.SKILLS[id].icon]}" alt=""><i data-sk="${id}"></i></div>`).join(''):'';}
-  if(sk)for(const id in sk){const el=bar.querySelector(`[data-sk="${id}"]`);if(el)el.style.height=Math.max(0,Math.min(100,100*sk[id].t/sk[id].cd)).toFixed(0)+'%';}
+  const can=skManFight(),man=can&&!!S.skMan;if(fight&&fight.f){fight.f.manual=man?1:0;if(man&&!fight.f.castQ)fight.f.castQ={};}
+  const key=(sk?Object.keys(sk).join(','):'')+'|'+(can?1:0)+(man?1:0);
+  if(key!==skillbarKey){skillbarKey=key;bar.classList.toggle('man',man);
+    bar.innerHTML=sk?(can?`<div class="smt${man?' on':''}" data-smt="1" title="Умения: сам / авто">${man?'САМ':'АВТО'}</div>`:'')+Object.keys(sk).map(id=>`<div data-id="${id}"><img src="${SKI[L.SKILLS[id].icon]}" alt=""><i data-sk="${id}"></i></div>`).join(''):'';}
+  if(sk){const q=man&&fight.f.castQ||{};for(const id in sk){const el=bar.querySelector(`[data-sk="${id}"]`);if(el)el.style.height=Math.max(0,Math.min(100,100*sk[id].t/sk[id].cd)).toFixed(0)+'%';
+    if(man){const w=bar.querySelector(`[data-id="${id}"]`);if(w){w.classList.toggle('rd',sk[id].t<=0&&q[id]==null);w.classList.toggle('q',q[id]!=null);}}}}
 }
+document.addEventListener('pointerdown',ev=>{const bar=$('skillbar');if(!bar||!bar.contains(ev.target))return;
+  ev.stopPropagation();   // v435: the bar lies over the room — a tap on it must not pick a monster or speed the fight
+  if(ev.target.closest('[data-smt]')){ev.preventDefault();S.skMan=!S.skMan;persist();skillbarKey='';updateSkillbar();SFX.play('click');
+    toast(S.skMan?'Умения: сам — жми иконки, герой ждёт твоей команды':'Умения: авто — герой применяет их сам',null);return;}
+  const d=ev.target.closest('[data-id]');if(!d||!skManFight()||!S.skMan)return;ev.preventDefault();
+  const f=fight.f;f.castQ=f.castQ||{};f.castQ[d.dataset.id]=f.t+1.5;SFX.play('click');updateSkillbar();},true);
 
 /* ---- CLASS PICKER ---- */
 let pickSel=null;
@@ -11564,8 +11603,13 @@ async function clanExpand(el){const cost=CLAN&&CLAN.expand_cost||10,big=CLAN&&CL
 async function clanDaily(){let r=null;try{r=await EmberNet.clanDaily();}catch(e){}if(r&&r.ok){SFX.play('coin');toast(`Клан: +${r.skips} ${plural(r.skips,'пропуск','пропуска','пропусков')} отдыха`,TICKET_ICON);try{starsRefresh();}catch(e){}}else toast(r&&r.reason==='taken'?'Сегодня уже забрано':'Нечего забирать',null);clanRefresh();}
 /* v338 БИТВЫ КЛАНОВ: the leader challenges another clan from its card; the other leader accepts or declines here.
    The battle is the server's (every member of both clans in one big hall, each clan from its side); here it is shown and its prize taken. */
+/* v433: the day's limit is the server's (per_day) — the text used to say «3» long after it became 5 */
+function cwErr(r,fb){const n=(r&&r.per_day)||(CW&&CW.per_day)||5;
+  if(r&&r.reason==='day')return `У вашего клана сегодня уже ${n} битв из ${n} — и вызванные, и принятые. Новые бои завтра, после 00:00 по Москве.`;
+  if(r&&r.reason==='day_them')return `У клана «${esc(r.name||'')}» сегодня уже ${n} битв из ${n} — принять их вызов можно завтра, после 00:00 по Москве.`;
+  return CW_ERR[r&&r.reason]||fb;}
 const CW_ERR={leader:'Это может только глава клана',none:'Вызова больше нет',few:'В каждом клане нужно хотя бы 3 участника',already:'Вызов этому клану уже отправлен',
-  many:'Слишком много неотвеченных вызовов — дождись ответов',day:'Сегодня у клана уже 3 битвы — продолжим завтра',engine:'Сервер не смог провести бой, попробуй ещё раз',
+  many:'Слишком много неотвеченных вызовов — дождись ответов',engine:'Сервер не смог провести бой, попробуй ещё раз',
   expired:'Вызов истёк',declined:'Вызов отклонён',done:'Эта битва уже прошла',running:'Бой уже идёт',slow:'Слишком часто — подожди немного'};
 function cwSide(c,col){return `<b style="color:${col}">${c.emblem} ${esc(c.name)}</b>`;}
 /* v343: in the list — each side's level and size, and the name opens the clan's card */
@@ -11573,17 +11617,19 @@ function cwSideL(c,col){return `<span class="cwside"${c.id&&c.lv?` data-act="cla
 function cwBlock(C){if(!CW)return '';const W=CW.wars||[];
   const rows=W.map(w=>{const mine=w.side,us=mine===1?w.b:w.a,them=mine===1?w.a:w.b,vs=`<span class="cwvs">${cwSideL(w.a,'#7ab8ff')}<i>против</i>${cwSideL(w.b,'#ff7a6a')}</span>`;
     if(w.status==='pending'){const h=Math.max(1,Math.ceil(w.left/3600));
+      if(mine===1&&w.them_day)return `<li class="cwrow"><div>${vs}<small>«${esc(them.name)}» сегодня уже провёл ${CW.per_day||5} битв · ответить можно завтра</small></div></li>`;
       if(mine===1)return `<li class="cwrow"><div>${vs}<small>Тебя вызвали · ответить можно ещё ${h} ч</small></div>${C.leader?`<span class="dbtns"><button class="btn sm ember" data-act="cw-yes" data-id="${w.id}">Принять</button><button class="btn sm" data-act="cw-no" data-id="${w.id}" aria-label="Отклонить">✕</button></span>`:'<i class="grok">ждёт главу</i>'}</li>`;
       return `<li class="cwrow"><div>${vs}<small>Ждём ответа «${esc(them.name)}» · ещё ${h} ч</small></div></li>`;}
     if(w.status==='done'){const won=w.win===mine,n=w.n||[0,0],al=w.alive||[0,0];
       return `<li class="cwrow"><div>${vs}<small>${won?'🏆 Победа':'💀 Поражение'} · ${n[0]} на ${n[1]} · в строю осталось ${al[w.win]}</small></div><span class="dbtns">${w.claim?`<button class="btn sm gold" data-act="cw-claim" data-id="${w.id}">Награда</button>`:w.nopay?`<small class="cwnopay" style="color:#9a90ab;align-self:center;max-width:90px;line-height:1.2">5 наград за день уже получено</small>`:''}<button class="btn sm" data-act="cw-watch" data-id="${w.id}">▶ Смотреть</button></span></li>`;}
     return `<li class="cwrow"><div>${vs}<small>${w.status==='declined'?'Вызов отклонён':w.status==='expired'?'Вызов истёк':'Бой идёт…'}</small></div></li>`;}).join('');
-  return `<b class="dhead">Битвы кланов <small>до ${CW.per_day||5} в день</small></b>${rows?`<ol class="lb cwlist">${rows}</ol>`:''}
+  const N=CW.per_day||5,T=Math.min(N,CW.today|0);
+  return `<b class="dhead">Битвы кланов <small>до ${N} в день</small></b><p class="note" style="margin:2px 0 6px;text-align:left">⚔ В день у клана до ${N} битв — и тех, что вы начали вызовом, и тех, где приняли чужой вызов. Сегодня: <b>${T} из ${N}</b>.</p>${rows?`<ol class="lb cwlist">${rows}</ol>`:''}
     <p class="note" style="margin:4px 0 8px;text-align:left">${C.leader?'Открой чужой клан в рейтинге и нажми «Вызвать на битву кланов». ':'Вызывать другие кланы может глава. '}В бою — все участники обоих кланов, каждый со своим классом, путём и силой героя. Победителям — золото, опыт, пыль, ядра (иногда эпический предмет) и опыт клану, проигравшим — треть. <b>Награду дают за 5 битв в день</b> — и за победы, и за поражения.</p>`;}
 async function cwCall(id){let r=null;try{r=await EmberNet.cwChallenge(id);}catch(e){}
-  if(!r||!r.ok){toast(CW_ERR[r&&r.reason]||'Не вышло отправить вызов',null);return;}closeModal();SFX.play('buff');toast('Вызов отправлен — глава того клана получит сообщение от бота',null);clanRefresh();}
+  if(!r||!r.ok){toast(cwErr(r,'Не вышло отправить вызов'),null);return;}closeModal();SFX.play('buff');toast('Вызов отправлен — глава того клана получит сообщение от бота',null);clanRefresh();}
 async function cwAnswer(id,ok){if(ok)toast('Идёт битва…',null);let r=null;try{r=await EmberNet.cwAnswer(id,ok);}catch(e){}
-  if(!r||!r.ok){toast(CW_ERR[r&&r.reason]||'Не вышло',null);clanRefresh();return;}
+  if(!r||!r.ok){toast(cwErr(r,'Не вышло'),null);clanRefresh();return;}
   await clanRefresh();if(ok&&r.war)cwWatch(r.war.id);else toast('Вызов отклонён',null);}
 async function cwClaim(id){let r=null;try{r=await EmberNet.cwClaim(id);}catch(e){}
   if(!r||!r.ok){toast(r&&r.reason==='claimed'?'Награда уже получена':'Не вышло забрать награду',null);clanRefresh();return;}
@@ -13585,7 +13631,7 @@ document.addEventListener('click',ev=>{
     case'clan-leave':confirmAsk('Выйти из клана?','Выйти',async()=>{try{await EmberNet.clanLeave();}catch(e){}CLAN=null;clanRefresh();});break;
     case'clan-kick':confirmAsk(`Исключить ${esc(el.dataset.name)} из клана?`,'Исключить',async()=>{let r=null;try{r=await EmberNet.clanKick(+el.dataset.uid);}catch(e){}clanRefresh();});break;
     case'cw-call':confirmAsk(`Вызвать клан «${esc(el.dataset.name)}» на битву? В бой выйдут все участники обоих кланов.`,'Вызвать',()=>cwCall(el.dataset.id));break;
-    case'cw-yes':confirmAsk('Принять вызов? Бой начнётся сразу, в нём участвуют все члены обоих кланов.','В бой!',()=>cwAnswer(el.dataset.id,1));break;
+    case'cw-yes':{const N=(CW&&CW.per_day)||5,T=(CW&&CW.today)|0,w=((CW&&CW.wars)||[]).find(x=>x.id===el.dataset.id);confirmAsk(`Принять вызов${w?` «${esc(w.a.name)}»`:''}? Бой начнётся сразу, в нём участвуют все члены обоих кланов.<br><br>Принятый бой тоже идёт в дневной лимит: у вас останется <b>${Math.max(0,N-T-1)} из ${N}</b>.`,'В бой!',()=>cwAnswer(el.dataset.id,1));break;}
     case'cw-no':cwAnswer(el.dataset.id,0);break;
     case'cw-watch':cwWatch(el.dataset.id);break;
     case'cw-claim':cwClaim(el.dataset.id);break;

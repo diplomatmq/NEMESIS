@@ -106,6 +106,24 @@ function canwin(sv, room, seeds) {
   return { room, wins, tries: seeds };
 }
 
+/* v430: what this hero does to a chat boss in one try (40 s), with the game's own engine and the hero the server holds.
+   The chat raid used to take the phone's number for it (cut only at 15 average tries of the floor). Best of 2 seeds. */
+function raidtry(sv, room, boss) {
+  if (L.MEL) L.MEL.p = sv.cls === 'mage' ? sv.path : null;
+  if (L.KEL) L.KEL.p = sv.cls === 'samurai' ? sv.path : null;
+  const items = (sv.inv || []).filter(it => it && (sv.eq || {})[it.slot] === it.uid);
+  const hs = L.heroStats(sv.level, items, sv.skills || {}, sv.cls, sv.path);
+  let best = 0;
+  for (let s = 1; s <= 2; s++) {
+    const f = L.createFight(hs, Math.max(1, room), 'raid', L.mulberry32(room * 131 + s), { raid: 1, raidHp: 1e15, raidType: boss });
+    let n = 0;
+    while (!f.done && n < 1500) { L.stepFight(f, 1 / 30); f.events.length = 0; n++; }
+    const b = f.enemies.find(e => e.raidB) || f.enemies[0];
+    best = Math.max(best, f.raidDmg || (b ? 1e15 - b.hp : 0));
+  }
+  return { dmg: Math.round(best) };
+}
+
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', line => {
   let r;
@@ -113,6 +131,8 @@ rl.on('line', line => {
     load();
     const q = JSON.parse(line);
     if (q.op === 'check') r = check(q.save || {}, q.rwIl);
+    else if (q.op === 'ids') r = { skills: Object.keys(L.SKILLS || {}) };   // v430: the skill ids the game knows now
+    else if (q.op === 'raidtry') r = raidtry(q.save || {}, q.room | 0, String(q.boss || ''));
     else if (q.op === 'canwin') r = canwin(q.save || {}, q.room | 0, Math.max(1, Math.min(8, q.seeds | 0 || 4)));
     else r = { error: 'op' };
   } catch (e) { r = { error: String(e && e.message || e) }; }
