@@ -13833,10 +13833,46 @@ const hot=window.claude&&window.claude.hot;
 function tgGate(){const bot=window.EMBER_BOT||'',url=bot?`https://t.me/${bot}/${window.EMBER_APP||'game'}`:'https://t.me/';
   try{document.querySelectorAll('video,audio').forEach(v=>{try{v.pause();}catch(e){}});}catch(e){}
   const d=document.createElement('div');d.id='tgGate';
-  d.innerHTML=`<div class="tgg"><img src="title.jpg" alt="" onerror="this.remove()"><p>Башня открывается только в Telegram.</p><a class="go" href="${url}">Открыть в Telegram</a>${bot?`<small>@${esc(bot)}</small>`:''}</div>`;
+  d.innerHTML=`<div class="tgg"><img src="title.jpg" alt="eBashnya game" onerror="this.remove()">
+    <h1 style="margin:0;font:28px var(--f-disp,monospace);letter-spacing:2px;color:#ffc04a">eBashnya</h1>
+    <p>Башня открывается только в Telegram.</p>
+    <a class="go" href="${url}" target="_blank" rel="noopener noreferrer">Открыть в Telegram</a>
+    ${bot?`<small>@${esc(bot)}</small>`:''}
+    <div class="tgg-about">
+      <p style="font-size:13px;line-height:1.5;opacity:.85;margin:20px 0 10px">
+        <strong style="color:#ffc04a">eBashnya</strong> — RPG игра в Telegram с боевой системой, 8 уникальными классами, 500 этажами башни и адаптивным AI. Собирайте предметы, сражайтесь с боссами, участвуйте в дуэлях и рейдах.
+      </p>
+      <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:12px;font-size:11px;opacity:.75">
+        <a href="https://t.me/emperort1me" target="_blank" rel="noopener noreferrer" style="color:#9ec4ff;text-decoration:none">📱 Разработчик: @emperort1me</a>
+        <button id="privacyBtn" style="background:none;border:0;color:#9ec4ff;text-decoration:underline;cursor:pointer;padding:0;font:inherit">🔒 Privacy Policy</button>
+      </div>
+    </div>
+  </div>
+  <div id="privacyModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:999999;align-items:center;justify-content:center;padding:16px">
+    <div style="background:#1a1522;border:2px solid #6e6862;max-width:480px;max-height:80vh;overflow-y:auto;padding:20px;color:#efe3cc;font-size:13px;line-height:1.6">
+      <h2 style="color:#ffc04a;font-size:18px;margin:0 0 12px">Privacy Policy</h2>
+      <p><strong>eBashnya</strong> — Telegram Mini App игра. Мы собираем только данные, необходимые для работы игры:</p>
+      <ul style="margin:8px 0;padding-left:20px">
+        <li>Ваш Telegram ID и имя пользователя (предоставляются Telegram WebApp API)</li>
+        <li>Игровой прогресс: уровень, предметы, статистика</li>
+        <li>История платежей Telegram Stars (для пропуска cooldown)</li>
+      </ul>
+      <p><strong>Мы не собираем:</strong> номера телефонов, email, платёжные данные (обрабатываются Telegram).</p>
+      <p><strong>Безопасность:</strong> данные хранятся в защищённой PostgreSQL базе данных. Доступ только у авторизованных систем.</p>
+      <p><strong>Контакты:</strong> <a href="https://t.me/emperort1me" target="_blank" rel="noopener noreferrer" style="color:#9ec4ff">@emperort1me</a></p>
+      <button id="privacyClose" style="margin-top:16px;padding:10px 24px;background:#e8762c;color:#1a0f08;border:0;font:inherit;font-weight:700;cursor:pointer;width:100%">Закрыть</button>
+    </div>
+  </div>`;
   const st=document.createElement('style');st.textContent=`html,body{background:#0b0910!important;margin:0;height:100%;overflow:hidden}#tgGate{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:#0b0910;color:#efe6d6;font-family:inherit;text-align:center;padding:16px}
-  .tgg{max-width:360px;display:flex;flex-direction:column;align-items:center;gap:14px}.tgg img{width:auto;max-width:100%;max-height:58vh;border-radius:6px;opacity:.9;image-rendering:pixelated}.tgg h1{margin:0;font:28px var(--f-disp,monospace);letter-spacing:2px;color:#ffc04a}.tgg p{margin:0;opacity:.85;font:15px var(--f-ui,sans-serif)}.tgg .go{display:inline-block;text-decoration:none;padding:14px 26px;background:#e8762c;color:#1a0f08;font:16px var(--f-disp,monospace);box-shadow:inset 0 -4px 0 #a84a14,0 0 0 3px #1a0f08}.tgg small{opacity:.55;font:13px var(--f-ui,sans-serif)}`;
-  document.head.appendChild(st);document.body.replaceChildren(d);}
+  .tgg{max-width:420px;display:flex;flex-direction:column;align-items:center;gap:14px}.tgg img{width:auto;max-width:100%;max-height:48vh;border-radius:6px;opacity:.9;image-rendering:pixelated}.tgg h1{margin:0;font:28px var(--f-disp,monospace);letter-spacing:2px;color:#ffc04a}.tgg p{margin:0;opacity:.85;font:15px var(--f-ui,sans-serif)}.tgg .go{display:inline-block;text-decoration:none;padding:14px 26px;background:#e8762c;color:#1a0f08;font:16px var(--f-disp,monospace);box-shadow:inset 0 -4px 0 #a84a14,0 0 0 3px #1a0f08}.tgg small{opacity:.55;font:13px var(--f-ui,sans-serif)}.tgg-about{margin-top:10px;padding-top:16px;border-top:1px solid rgba(255,192,74,0.15)}#privacyModal{display:none}#privacyModal.show{display:flex!important}`;
+  document.head.appendChild(st);document.body.replaceChildren(d);
+  setTimeout(function(){
+    var pb=document.getElementById('privacyBtn'),pm=document.getElementById('privacyModal'),pc=document.getElementById('privacyClose');
+    if(pb)pb.onclick=function(){pm.className='show'};
+    if(pc)pc.onclick=function(){pm.className=''};
+    if(pm)pm.onclick=function(e){if(e.target===pm)pm.className=''};
+  },100);
+}
 const DEV_HOST=location.protocol==='file:'||/^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|\[::1\])/.test(location.hostname);  // v385: the Claude preview hosts are gone — prod is only ebashnya.win and Telegram
 const TG_OK=!!(window.Telegram&&Telegram.WebApp&&Telegram.WebApp.initData);
 /* ===== МАССОВАЯ БОЙНЯ: the battle simulation. The same text runs in the game and on the server (mb_engine.js, Node).
@@ -15256,50 +15292,3 @@ else if(hot&&hot.ready)hot.ready(start);else start(hot&&hot.data||{});
 <script>(function(){var b=document.getElementById("boot");if(!b)return;b.className="out";setTimeout(function(){window.__bootStop&&window.__bootStop();b.remove()},400)})()</script>
 
 </body></html>
-
-
-<!-- Footer for public landing page (anti-phishing, SEO) -->
-<footer id="page-footer" style="position:fixed;left:0;right:0;bottom:0;background:rgba(11,9,17,0.95);border-top:1px solid rgba(244,201,93,0.15);padding:12px max(16px,env(safe-area-inset-right,0px)) calc(12px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:11px;line-height:1.4;color:#a39a90;text-align:center;z-index:1000;display:none;">
-  <div style="max-width:480px;margin:0 auto;">
-    <div style="margin-bottom:8px;">
-      <strong style="color:#f4c95d;font-size:12px;">eBashnya</strong> — RPG игра в Telegram с боевой системой, 8 уникальными классами, 500 этажами башни и адаптивным AI. Собирайте предметы, сражайтесь с боссами, участвуйте в дуэлях и рейдах.
-    </div>
-    <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:12px;font-size:10px;">
-      <a href="https://t.me/emperort1me" target="_blank" rel="noopener noreferrer" style="color:#9ec4ff;text-decoration:none;">📱 Разработчик: @emperort1me</a>
-      <button id="privacy-btn" style="background:none;border:0;color:#9ec4ff;text-decoration:underline;cursor:pointer;padding:0;font:inherit;">🔒 Privacy Policy</button>
-    </div>
-  </div>
-</footer>
-
-<!-- Privacy Policy Modal -->
-<div id="privacy-modal" style="position:fixed;inset:0;background:rgba(8,6,12,0.85);z-index:2000;display:none;align-items:center;justify-content:center;padding:16px;">
-  <div style="background:#1a1522;border:2px solid #6e6862;max-width:480px;max-height:80vh;overflow-y:auto;padding:20px;color:#efe3cc;font-size:13px;line-height:1.6;">
-    <h2 style="color:#f4c95d;font-size:18px;margin:0 0 12px;">Privacy Policy / Политика конфиденциальности</h2>
-    <p><strong>eBashnya</strong> — Telegram Mini App игра. Мы собираем только данные, необходимые для работы игры:</p>
-    <ul style="margin:8px 0;padding-left:20px;">
-      <li>Ваш Telegram ID и имя пользователя (предоставляются Telegram WebApp API)</li>
-      <li>Игровой прогресс: уровень, предметы, статистика</li>
-      <li>История платежей Telegram Stars (для пропуска cooldown)</li>
-    </ul>
-    <p><strong>Мы не собираем:</strong> номера телефонов, email, платёжные данные (обрабатываются Telegram).</p>
-    <p><strong>Безопасность:</strong> данные хранятся в защищённой PostgreSQL базе данных. Доступ только у авторизованных систем.</p>
-    <p><strong>Контакты:</strong> <a href="https://t.me/emperort1me" target="_blank" rel="noopener noreferrer" style="color:#9ec4ff;">@emperort1me</a></p>
-    <button id="privacy-close" style="margin-top:16px;padding:10px 24px;background:#f4c95d;color:#0b0911;border:0;font:inherit;font-weight:700;cursor:pointer;width:100%;">Закрыть</button>
-  </div>
-</div>
-
-<script>
-(function(){
-  // Show footer only on public web page, not inside Telegram Mini App
-  if(!window.Telegram||!window.Telegram.WebApp||!window.Telegram.WebApp.initData){
-    document.getElementById('page-footer').style.display='block';
-  }
-  // Privacy modal handlers
-  var privacyBtn=document.getElementById('privacy-btn');
-  var privacyModal=document.getElementById('privacy-modal');
-  var privacyClose=document.getElementById('privacy-close');
-  if(privacyBtn)privacyBtn.onclick=function(){privacyModal.style.display='flex';};
-  if(privacyClose)privacyClose.onclick=function(){privacyModal.style.display='none';};
-  if(privacyModal)privacyModal.onclick=function(e){if(e.target===privacyModal)privacyModal.style.display='none';};
-})();
-</script>
