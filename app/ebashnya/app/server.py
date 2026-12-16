@@ -2576,6 +2576,12 @@ def _eco_check(uid, old, new):
               ("fuse", gone_n // 2 + 2), ("upg", 60), ("wheel", fights + 3), ("mb", 3),
               ("goldTotal", max(0, allow_w) * 1.2 + 1000))
     for k, lim in limits:
+        if k == "kills" and dst(k) > lim and isinstance(new.get("st"), dict):
+            # v436: kills alone is no reason to throw a hero back — the clan war / raid viewers used to add their kills to
+            # the hero's own counter. The server keeps only what the fights explain; the save goes through.
+            new["st"]["kills"] = as_int(so.get("kills"), 0, 10**12) + int(lim)
+            new["_rd"] = 1
+            continue
         if dst(k) > lim:
             keep(False)
             return f"счётчик {k} +{dst(k)}, можно {int(lim)}", None
@@ -3026,7 +3032,8 @@ def save_put(user, body):
                 mw = max(as_int(st.get("wins"), 0, 10**9), row[2] or 0)
                 mk = max(as_int(st.get("kills"), 0, 10**9), row[3] or 0)
                 mb = max(as_int(st.get("bosses"), 0, 10**9), row[4] or 0)
-                if (mr, ml, mw, mk, mb) != (data.get("maxCleared"), data.get("level"), st.get("wins"), st.get("kills"), st.get("bosses")):
+                rd = data.pop("_rd", None)       # v436: the eco check cut the kills counter — store the cut number
+                if rd or (mr, ml, mw, mk, mb) != (data.get("maxCleared"), data.get("level"), st.get("wins"), st.get("kills"), st.get("bosses")):
                     data["maxCleared"], data["level"] = mr, ml
                     st["wins"], st["kills"], st["bosses"] = mw, mk, mb
                     raw = json.dumps(data, ensure_ascii=False)

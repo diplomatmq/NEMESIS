@@ -8867,7 +8867,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='435';
+const APP_VER='436';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
@@ -8996,7 +8996,7 @@ function drainEvents(f0,list){
       case'miss':addFloat('DODGE!',SC.ox+e.x,SC.oy+FY+e.y-30,'#c8a0ff',1);SFX.play('miss');for(let i=0;i<4;i++)SC.particles.push({x:SC.ox+e.x+(Math.random()-0.5)*8,y:SC.oy+FY+e.y-8,vx:(Math.random()-0.5)*30,vy:-10,g:0,col:'#8a6ab0',life:0.3,t:0});break;
       case'poisoned':{const hx=SC.ox+h.x,hy=SC.oy+FY+h.y-16;for(let i=0;i<8;i++)SC.particles.push({x:hx+(Math.random()-0.5)*10,y:hy,vx:(Math.random()-0.5)*40,vy:-20-Math.random()*20,g:40,col:i%2?'#7be38a':'#3a8a2a',life:0.45,t:0});clog('Отравление!',null,'bad');break;}
       case'kill2':spawnBurst(e);break;
-      case'kill':spawnBurst(e);S.st.kills++;SFX.play('kill');if(L.ENEMIES[e.type].boss){SC.shake=6;clog(L.ENEMIES[e.type].ru+(e.type==='lich'?' рассыпается в прах!':' повержен!'),UI.crown,'gold');}break;
+      case'kill':spawnBurst(e);if(!f0)S.st.kills++;SFX.play('kill');if(L.ENEMIES[e.type].boss){SC.shake=6;clog(L.ENEMIES[e.type].ru+(e.type==='lich'?' рассыпается в прах!':' повержен!'),UI.crown,'gold');}break;
       case'allyHit':{const a=ev.a;addFloat(String(ev.dmg),SC.ox+a.x,SC.oy+FY+a.y-22,'#b8f0c8',1);break;}
       case'allyDie':{const a=ev.a;for(let i=0;i<14;i++)SC.particles.push({x:SC.ox+a.x+(Math.random()-0.5)*10,y:SC.oy+FY+a.y-8-Math.random()*12,vx:(Math.random()-0.5)*60,vy:-20-Math.random()*40,g:140,col:i%3?'#c8f0d8':'#6ef0a0',life:0.5+Math.random()*0.3,t:0});SFX.play('kill');break;}
       case'heroHit':{const hx=SC.ox+h.x,hy=SC.oy+FY+h.y-28;
