@@ -3,7 +3,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#0b0911">
-<script>window.Telegram&&window.Telegram.WebApp||document.write('<script src="https://telegram.org/js/telegram-web-app.js"><\/script>')</script>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://telegram.org https://cloudflareinsights.com; connect-src 'self' data: https://cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:;">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script>
 /* Telegram Mini App bridge, last resort. Normally Telegram's own SDK (telegram.org) provides
    window.Telegram.WebApp. If it did not load (the SDK site blocked or too slow), Telegram still hands the sign-in data in the
@@ -15255,3 +15256,50 @@ else if(hot&&hot.ready)hot.ready(start);else start(hot&&hot.data||{});
 <script>(function(){var b=document.getElementById("boot");if(!b)return;b.className="out";setTimeout(function(){window.__bootStop&&window.__bootStop();b.remove()},400)})()</script>
 
 </body></html>
+
+
+<!-- Footer for public landing page (anti-phishing, SEO) -->
+<footer id="page-footer" style="position:fixed;left:0;right:0;bottom:0;background:rgba(11,9,17,0.95);border-top:1px solid rgba(244,201,93,0.15);padding:12px max(16px,env(safe-area-inset-right,0px)) calc(12px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));font-size:11px;line-height:1.4;color:#a39a90;text-align:center;z-index:1000;display:none;">
+  <div style="max-width:480px;margin:0 auto;">
+    <div style="margin-bottom:8px;">
+      <strong style="color:#f4c95d;font-size:12px;">eBashnya</strong> — RPG игра в Telegram с боевой системой, 8 уникальными классами, 500 этажами башни и адаптивным AI. Собирайте предметы, сражайтесь с боссами, участвуйте в дуэлях и рейдах.
+    </div>
+    <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:12px;font-size:10px;">
+      <a href="https://t.me/emperort1me" target="_blank" rel="noopener noreferrer" style="color:#9ec4ff;text-decoration:none;">📱 Разработчик: @emperort1me</a>
+      <button id="privacy-btn" style="background:none;border:0;color:#9ec4ff;text-decoration:underline;cursor:pointer;padding:0;font:inherit;">🔒 Privacy Policy</button>
+    </div>
+  </div>
+</footer>
+
+<!-- Privacy Policy Modal -->
+<div id="privacy-modal" style="position:fixed;inset:0;background:rgba(8,6,12,0.85);z-index:2000;display:none;align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#1a1522;border:2px solid #6e6862;max-width:480px;max-height:80vh;overflow-y:auto;padding:20px;color:#efe3cc;font-size:13px;line-height:1.6;">
+    <h2 style="color:#f4c95d;font-size:18px;margin:0 0 12px;">Privacy Policy / Политика конфиденциальности</h2>
+    <p><strong>eBashnya</strong> — Telegram Mini App игра. Мы собираем только данные, необходимые для работы игры:</p>
+    <ul style="margin:8px 0;padding-left:20px;">
+      <li>Ваш Telegram ID и имя пользователя (предоставляются Telegram WebApp API)</li>
+      <li>Игровой прогресс: уровень, предметы, статистика</li>
+      <li>История платежей Telegram Stars (для пропуска cooldown)</li>
+    </ul>
+    <p><strong>Мы не собираем:</strong> номера телефонов, email, платёжные данные (обрабатываются Telegram).</p>
+    <p><strong>Безопасность:</strong> данные хранятся в защищённой PostgreSQL базе данных. Доступ только у авторизованных систем.</p>
+    <p><strong>Контакты:</strong> <a href="https://t.me/emperort1me" target="_blank" rel="noopener noreferrer" style="color:#9ec4ff;">@emperort1me</a></p>
+    <button id="privacy-close" style="margin-top:16px;padding:10px 24px;background:#f4c95d;color:#0b0911;border:0;font:inherit;font-weight:700;cursor:pointer;width:100%;">Закрыть</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  // Show footer only on public web page, not inside Telegram Mini App
+  if(!window.Telegram||!window.Telegram.WebApp||!window.Telegram.WebApp.initData){
+    document.getElementById('page-footer').style.display='block';
+  }
+  // Privacy modal handlers
+  var privacyBtn=document.getElementById('privacy-btn');
+  var privacyModal=document.getElementById('privacy-modal');
+  var privacyClose=document.getElementById('privacy-close');
+  if(privacyBtn)privacyBtn.onclick=function(){privacyModal.style.display='flex';};
+  if(privacyClose)privacyClose.onclick=function(){privacyModal.style.display='none';};
+  if(privacyModal)privacyModal.onclick=function(e){if(e.target===privacyModal)privacyModal.style.display='none';};
+})();
+</script>
