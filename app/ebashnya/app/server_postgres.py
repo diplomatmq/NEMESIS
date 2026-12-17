@@ -69,6 +69,7 @@ if __name__ == "__main__":
         raise SystemExit("BOT_TOKEN is not set (see emberspire.env.example)")
 
     if USE_POSTGRES:
+        db.ensure_id_defaults()   # v445: nft_drops (and any other old table) gets its id counter back
         # v390: every request ends its own database transaction (see db_adapter.end_request) — no worker thread keeps its
         # connection «idle in transaction» between requests.
         def _ends_tx(f):

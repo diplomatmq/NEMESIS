@@ -3486,6 +3486,7 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   N.giftFind=q=>call('/gift/find'+(q?'?q='+encodeURIComponent(q):''));N.giftSend=o=>call('/gift/send',o);N.giftTake=seen=>call('/gift/take',{seen:seen||0});
   N.starsBuy=(item,n,extra)=>call('/stars/buy',Object.assign({item,n},extra||{}));
   /* v216: a skip carries a one-time key, so a retry after a lost answer is never charged twice; no answer in 15 s counts as none */
+  N.stuck=o=>{if(!tg)return;try{fetch(API+'/ev',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-Init-Data':tg.initData},body:JSON.stringify({ev:[],stuck:o})}).catch(()=>{});}catch(e){}};   // v443
   N.wheelSpin=()=>Promise.race([call('/wheel/spin',{}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),8000))]);   // v439
   N.fightGo=m=>Promise.race([call('/fight/go',{mode:m}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),8000))]);   // v432
   N.starsSkip=k=>Promise.race([call('/stars/skip',{x:1,n:k||''}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),15000))]);
@@ -8868,10 +8869,11 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='441';
+const APP_VER='445';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
-function showErr(m){m=String(m||'').slice(0,140);if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
+let lastErr='',lastErrAt=0;
+function showErr(m){m=String(m||'').slice(0,140);lastErr=m;lastErrAt=Date.now();if(m===errShown)return;errShown=m;try{toast('Ошибка (v'+APP_VER+'): '+esc(m),null);}catch(e){}}
 const stackOf=er=>{try{const L2=String(er&&er.stack||'').split('\n').map(x=>x.trim()).filter(x=>x.startsWith('at ')).map(x=>x.slice(3).split(' (')[0]);const u=[];for(const x of L2)if(u[u.length-1]!==x)u.push(x);return u.slice(0,4).join(' < ');}catch(e){return '';}};
 addEventListener('error',e=>showErr(e.message+(e.error?' @ '+stackOf(e.error):'')));addEventListener('unhandledrejection',e=>showErr(e.reason&&e.reason.message||e.reason));
 let loopSeen=performance.now();
@@ -9384,12 +9386,47 @@ function enterRoom(room,mode){SC.room=buildRoom(room);BFX.length=0;SC.fx=SC.fx.f
 function pityDiff(room){const F=S.fails;return F&&F.r===room&&F.n>0?Math.max(0.1,1-0.18*F.n):1;}
 /* v432: a tower fight needs the server's permit — the rest is kept on the server, so a phone whose rest was zeroed by hand
    fights nothing that counts. Asked once per fight; «wait N s» puts the real rest back on the button. */
-let fightGoOk=false,fightGoPending=false;
+let fightGoOk=false,fightGoPending=false,fightGoAt=0;
+/* v443: «I tap Сражаться and nothing happens» (after the app was folded away right after a room). Whatever holds the button —
+   a permit answer that never came, a scene that never ended, a finished fight nobody closed — is let go here, the tap says
+   what it waits for, and the game tells the server (log «fight button stuck») so the real cause can be found. */
+let stuckSentAt=0;
+function fightUnstick(src){
+  const now=Date.now(),seq=(SC.seq||[]).length,modal=!$('modal').hidden;let why='';
+  if(fightGoPending&&now-fightGoAt>12000){fightGoPending=false;why='pend';}
+  if(fight&&fight.f&&fight.f.done&&!fight.handled){fight.handled=true;why+=' done';try{finishFight();}catch(e){fight=null;busy=false;}}
+  if(!fight&&busy&&!seq&&!modal&&!duel&&!GRS){busy=false;why+=' busy';}
+  if(why&&EmberNet.stuck&&now-stuckSentAt>60000){stuckSentAt=now;
+    EmberNet.stuck({src,why:why.trim(),seq,modal,cd:Math.round(cdLeft()/1000),hidden:document.hidden,room:S.room,v:APP_VER});}
+  return why;}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)setTimeout(()=>fightUnstick('back'),1500);});
+/* v444: a tap on «Сражаться» that led to nothing (no fight, no rest, no window within 3 s) — or a tap on the button's place that
+   something else caught — is told to the server with the game's whole state, so the cause shows in the log («fight button»). */
+let resumedAt=0;document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumedAt=Date.now();});
+function fightState(){const bt=$('btnFight'),r=bt.getBoundingClientRect(),top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+  const desc=el=>el?(el.id?'#'+el.id:el.tagName.toLowerCase()+(el.className&&typeof el.className==='string'?'.'+el.className.split(' ').slice(0,2).join('.'):'')):'none';
+  return {fight:!!fight,done:!!(fight&&fight.f&&fight.f.done),handled:!!(fight&&fight.handled),busy,pend:fightGoPending,ok:fightGoOk,
+    seq:(SC.seq||[]).length,modal:!$('modal').hidden,mtxt:$('modal').hidden?'':($('modal').innerText||'').slice(0,50).replace(/\s+/g,' '),
+    cd:Math.round(cdLeft()/1000),btn:(bt.innerText||'').replace(/\s+/g,' ').slice(0,30),dis:!!bt.disabled,top:desc(top),onBtn:!!(top&&bt.contains(top)),
+    duel:!!duel,gr:!!GRS,auto:!!AUTO.on,ghost:!!(GHOST&&GHOST.card&&!GHOST.used),cloud:CLOUD.st,taken:!!CLOUD.taken,cls:S.cls||'',room:S.room,
+    err:lastErr&&Date.now()-lastErrAt<600000?lastErr.slice(0,100):'',back:resumedAt?Math.round((Date.now()-resumedAt)/1000):-1,hidden:document.hidden,v:APP_VER};}
+const fbSentAt={};
+function fightReport(kind,extra){const now=Date.now();if(!EmberNet.stuck||now-(fbSentAt[kind]||0)<60000)return;fbSentAt[kind]=now;const o=Object.assign({kind},fightState(),extra||{});window.__fbLast=o;EmberNet.stuck(o);}
+function fightTapWatch(){const t0=Date.now(),was={cd:S.cdEnd,modal:!$('modal').hidden,fight:!!fight};
+  setTimeout(()=>{const nothing=!fight&&!duel&&S.cdEnd===was.cd&&cdLeft()<=0&&$('modal').hidden===!was.modal&&!was.fight;if(nothing&&!was.modal&&modalAt<t0)fightReport('nothing');},3000);}
+document.addEventListener('pointerdown',ev=>{const bt=$('btnFight');if(!bt||bt.contains(ev.target)||document.hidden)return;
+  const r=bt.getBoundingClientRect();if(ev.clientX<r.left||ev.clientX>r.right||ev.clientY<r.top||ev.clientY>r.bottom)return;
+  if(($('modal')&&!$('modal').hidden)||(ev.target.closest&&ev.target.closest('#modal,.toast,#toast,#title')))return;   // an open window (or one closing) covers everything on purpose
+  const t=ev.target;fightReport('covered',{tgt:t?(t.id?'#'+t.id:t.tagName.toLowerCase()+'.'+String(t.className||'').split(' ').slice(0,2).join('.'))+' «'+String(t.innerText||'').slice(0,20).replace(/\s+/g,' ')+'»':''});},true);
+let fbDownAt=0,fbClickAt=0;   // a press on the button that never became a «click» (the browser swallowed it)
+document.addEventListener('pointerdown',ev=>{const bt=$('btnFight');if(!bt||!bt.contains(ev.target))return;const t=fbDownAt=Date.now();
+  setTimeout(()=>{if(fbClickAt<t&&!document.hidden)fightReport('noclick');},1200);},true);
+document.addEventListener('click',ev=>{const bt=$('btnFight');if(bt&&bt.contains(ev.target))fbClickAt=Date.now();},true);
 function fightGoNeeded(mode){return (mode==='progress'||mode==='farm')&&cloudOn()&&EmberNet.fightGo&&!isAdmin();}
 function startFight(mode,room,xopts){
   if(fight||busy||(cdLeft()>0&&mode!=='raid'))return;
   if(!S.cls||clsGone()){classPicker(true);return;}
-  if(fightGoNeeded(mode)&&!fightGoOk){if(fightGoPending)return;fightGoPending=true;
+  if(fightGoNeeded(mode)&&!fightGoOk){if(fightGoPending)return;fightGoPending=true;fightGoAt=Date.now();
     const ask=(tries)=>EmberNet.fightGo(mode).then(r=>{fightGoPending=false;
         if(r&&r.ok){fightGoOk=true;startFight(mode,room,xopts);return;}
         if(r&&r.wait){S.cdStart=gNow();S.cdEnd=gNow()+r.wait*1000;persist();updateFightBtn();toast(`Отдых ещё идёт · ${r.wait} с`,null);return;}
@@ -9960,7 +9997,8 @@ function updateRoomHeader(){
 
 /* ---- modal ---- */
 let modalClose=null;
-function openModal(html,onClose){const m=$('modal');if(m.dataset.lock==='taken')return;m.innerHTML=html;m.hidden=false;modalClose=onClose||null;const b=m.querySelector('[data-focus]');if(b)b.focus();if(window.EmberNet)EmberNet.nav({modal:true,tab});}
+let modalAt=0;
+function openModal(html,onClose){modalAt=Date.now();const m=$('modal');if(m.dataset.lock==='taken')return;m.innerHTML=html;m.hidden=false;modalClose=onClose||null;const b=m.querySelector('[data-focus]');if(b)b.focus();if(window.EmberNet)EmberNet.nav({modal:true,tab});}
 function closeModal(){const m=$('modal');if(m.hidden||m.dataset.lock==='taken')return;m.hidden=true;m.innerHTML='';const cb=modalClose;modalClose=null;if(cb)cb();if(window.EmberNet)EmberNet.nav({modal:!$('modal').hidden,tab});}
 
 function setSummary(hs){const e=Object.entries(hs.sets||{}).filter(([k,n])=>n>=2);if(!e.length)return '';
@@ -13755,7 +13793,9 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
 document.addEventListener('pointerdown',ev=>{const c=ev.target;if(!c||c.id!=='shopcv')return;const r=c.getBoundingClientRect(),x=(ev.clientX-r.left)/r.width*c.width,y=(ev.clientY-r.top)/r.height*c.height;
   SFX.init();for(let i=0;i<SHOP_N;i++){const [cx,cy]=CUB[i];if(x>=cx-3&&x<=cx+CUBW+3&&y>=cy-3&&y<=cy+CUBH+3){shopPick(i);return;}}
   if(x<90){shopTalk=QUOTES[Math.floor(Math.random()*QUOTES.length)];SFX.play('click');renderShop();}});
-$('btnFight').addEventListener('click',()=>{SFX.init();if(!fight&&cdLeft()>0){SFX.play('click');useSkip();return;}if(ghostOffer())return;startFight('progress',S.room);});
+$('btnFight').addEventListener('click',()=>{SFX.init();fightTapWatch();fightUnstick('tap');if(!fight&&cdLeft()>0){SFX.play('click');useSkip();return;}if(ghostOffer())return;
+  if(fightGoPending){toast('Ждём ответ сервера…',null);return;}
+  startFight('progress',S.room);});
 $('btnFarm').addEventListener('click',()=>{SFX.init();farmModal();});
 $('btnSkip').addEventListener('click',()=>{SFX.init();SFX.play('click');useSkip();});
 $('btnAuto').addEventListener('click',ev=>{SFX.init();SFX.play('click');if(ev.target.closest('#autoPlus')){skipModal('more');return;}autoToggle();});
@@ -13879,7 +13919,7 @@ function start(data){
     const W=mbWorld(ents,[],seed>>>0,'т',{fair:true});mbRun(W,{title:'т',prize:'т',prizes:[mbPz({t:'gold',n:1})],places:1,fair:true});return 'ok';},gc:b=>{try{return grCard(b);}catch(e){return 'ERR '+e.message;}},mbr:(n,lvl)=>{mbCss();mbClose();{const ov=document.createElement('div');ov.id='mbOv';document.body.appendChild(ov);}MBX.st={};const C=['knight','mage','shaman','fairy','pistoleer','candle','executioner','samurai'],builds=[];for(let i=0;i<n;i++){const c=C[i%C.length];builds.push({cls:c,path:'',skills:mbFill(c,'',{}).skills,kit:'steel'});}
     const seed=12345,R=L.mbRoomsRun(builds,seed,lvl),N=n,rowsR=R.order.slice(0,-1).map((v,k)=>[k,v,k===N-2?R.order[N-1]:-1,R.rooms[v],R.T[k]]);
     const ents=builds.map((b,i)=>({i,name:i?'bot'+i:'Я',cls:b.cls,path:b.path,skills:b.skills,kit:b.kit,me:i===0}));let t=-1;
-    mbRoomsView({ents,rows:rowsR,level:lvl,seed,d0:R.d0,fseed:R.fin?R.fin.seed:0,rv:R.rv|0,prize:1,started:true,fab:()=>R.fin?[R.fin.a,R.fin.b]:null,clock:dt=>(t+=dt*(window.__mbWarp||1)),opt:{title:'т',prize:1,prizes:[mbPz({t:'gold',n:1})],places:1,rooms:true}});return {T:R.times,rooms:R.rooms};},fx:()=>({S,L,fight:()=>fight,SC:()=>SC,fl:(a,b)=>fuseLost(a,b),spr:t=>{let f=SPR[t];for(let i=0;i<4&&f&&!(f instanceof HTMLCanvasElement);i++)f=f[0]||f.c||f.f||null;if(!f||!(f instanceof HTMLCanvasElement))return 'type:'+Object.prototype.toString.call(SPR[t]&&SPR[t][0])+' keys:'+Object.keys((SPR[t]&&SPR[t][0])||{}).join(',');const c=document.createElement('canvas');c.width=f.width;c.height=f.height;c.getContext('2d').drawImage(f,0,0);return c.toDataURL();},enterRoom,persist,fu:(sl,uids,t)=>{fuseSlot=sl;fuseSel=uids;fuseTarget=t;return fuseHtml();}}),dz:()=>({duelScene,mbFill,duelCleanup,grWatch,grCleanup,restMs}),art:()=>({itemIcon,UI,lookPortraitWide,myLook,L}),shareCards:()=>({ch:challengeCard(),du:duelCard()}),disc:()=>{const tid=curLook.tid,P=mStaffPx(tid);let r='';const ks=[...P.keys()].map(k=>k.split(',').map(Number));const x0=Math.min(...ks.map(k=>k[0])),x1=Math.max(...ks.map(k=>k[0])),y0=Math.min(...ks.map(k=>k[1])),y1=Math.max(...ks.map(k=>k[1]));for(let y=y0;y<=y1;y++){for(let x=x0;x<=x1;x++)r+=P.has(x+','+y)?'#':'.';r+='\n';}return JSON.stringify({tid,wk:mWK(),disc:mStaffDisc(tid),head:mStaffHead(tid),x0,y0})+'\n'+r;},seq:(cls,kit,hs)=>hs.map(o=>mbAs(cls,()=>{const c=mk(90,84),g0=g;g=ctx2(c);const fk=Object.assign({hitT:0,kind:L.CLASSES[cls].weapon,style:L.CLASSES[cls].style},o);const ps=poseFor(fk,o.t||0);try{drawRig(44,66,fk.face,ps,{t:o.t||0,look:curLook,front:fk.fv>0,glint:0,rig:mbRig(cls,kit),kind:fk.kind});}finally{g=g0;}return c.toDataURL();},kit)),hs:()=>{if(!fight)return '';const h=fight.f.hero;return JSON.stringify({s:h.state,a:+((h.anim||0)/(h.dur||1)).toFixed(2),fv:h.fv,face:h.face,st:h.style,x:Math.round(h.x),y:Math.round(h.y)});},idle:(cls,kit,front,n,dt)=>{const out=[];for(let i=0;i<n;i++){const t=i*(dt||0.05);out.push(mbAs(cls,()=>renderRigImg(front,90,70,mbRig(cls,kit),cls,t),kit).toDataURL());}return out;},mbAtk:(cls,kit)=>{for(const k in MBF)delete MBF[k];const F=mbFrames(cls,kit);return [1,-1].map(fv=>F.atk[fv].concat(F.idle[fv]).map(fr=>fr.c.toDataURL()));},cards:{grCard,duelCard,winnerCard,challengeCard},lookWide:lk=>lookPortraitWide(lk).toDataURL(),grRefresh:()=>grRefresh(),setSeason:v=>{SEASON=v;},setPathView:v=>setPathView(v),starsCall:(k,a)=>starsCall(k,a),setGRM:v=>{GRM=v;grBarUpd();},setSTARS:v=>{STARS=v;},grWatch:v=>grWatch(v),grSection:()=>grSection(),get GRS(){return GRS;},persist:()=>persist(),nftTest:items=>{NFTS=items;nftModal();},nftDrop:n=>nftShowDrop(n),SC,get S(){return S;},get AUTO(){return AUTO;},autoAfter:r=>autoAfter(r),get STARS(){return STARS;},updateFightBtn,setPick:v=>{pickSel=v;},get fight(){return fight;},closeModal,setTab,startFight,testRoom:r=>!!buildRoom(r),enterRoom:r=>enterRoom(r,'progress'),testArt:(lk)=>{const a=sideArt(lk);lookPortrait(lk);return !!a;},modalOpen:()=>!$('modal').hidden,vsTest:(a,b)=>openModal('<div class="sheet px px-gold"><div class="rw-title">VS</div>'+dvsPair(a,b)+'</div>')};
+    mbRoomsView({ents,rows:rowsR,level:lvl,seed,d0:R.d0,fseed:R.fin?R.fin.seed:0,rv:R.rv|0,prize:1,started:true,fab:()=>R.fin?[R.fin.a,R.fin.b]:null,clock:dt=>(t+=dt*(window.__mbWarp||1)),opt:{title:'т',prize:1,prizes:[mbPz({t:'gold',n:1})],places:1,rooms:true}});return {T:R.times,rooms:R.rooms};},fx:()=>({S,L,fight:()=>fight,SC:()=>SC,dbg:()=>({busy,pend:fightGoPending,ok:fightGoOk,cd:Math.round(cdLeft()/1000),seq:(SC.seq||[]).length,modal:!$('modal').hidden,btn:$('btnFight').innerText.replace(/\s+/g,' '),hidden:document.hidden,room:S.room,wins:S.st.wins,fight:!!fight,auto:!!AUTO.on}),fl:(a,b)=>fuseLost(a,b),spr:t=>{let f=SPR[t];for(let i=0;i<4&&f&&!(f instanceof HTMLCanvasElement);i++)f=f[0]||f.c||f.f||null;if(!f||!(f instanceof HTMLCanvasElement))return 'type:'+Object.prototype.toString.call(SPR[t]&&SPR[t][0])+' keys:'+Object.keys((SPR[t]&&SPR[t][0])||{}).join(',');const c=document.createElement('canvas');c.width=f.width;c.height=f.height;c.getContext('2d').drawImage(f,0,0);return c.toDataURL();},enterRoom,persist,fu:(sl,uids,t)=>{fuseSlot=sl;fuseSel=uids;fuseTarget=t;return fuseHtml();}}),dz:()=>({duelScene,mbFill,duelCleanup,grWatch,grCleanup,restMs}),art:()=>({itemIcon,UI,lookPortraitWide,myLook,L}),shareCards:()=>({ch:challengeCard(),du:duelCard()}),disc:()=>{const tid=curLook.tid,P=mStaffPx(tid);let r='';const ks=[...P.keys()].map(k=>k.split(',').map(Number));const x0=Math.min(...ks.map(k=>k[0])),x1=Math.max(...ks.map(k=>k[0])),y0=Math.min(...ks.map(k=>k[1])),y1=Math.max(...ks.map(k=>k[1]));for(let y=y0;y<=y1;y++){for(let x=x0;x<=x1;x++)r+=P.has(x+','+y)?'#':'.';r+='\n';}return JSON.stringify({tid,wk:mWK(),disc:mStaffDisc(tid),head:mStaffHead(tid),x0,y0})+'\n'+r;},seq:(cls,kit,hs)=>hs.map(o=>mbAs(cls,()=>{const c=mk(90,84),g0=g;g=ctx2(c);const fk=Object.assign({hitT:0,kind:L.CLASSES[cls].weapon,style:L.CLASSES[cls].style},o);const ps=poseFor(fk,o.t||0);try{drawRig(44,66,fk.face,ps,{t:o.t||0,look:curLook,front:fk.fv>0,glint:0,rig:mbRig(cls,kit),kind:fk.kind});}finally{g=g0;}return c.toDataURL();},kit)),hs:()=>{if(!fight)return '';const h=fight.f.hero;return JSON.stringify({s:h.state,a:+((h.anim||0)/(h.dur||1)).toFixed(2),fv:h.fv,face:h.face,st:h.style,x:Math.round(h.x),y:Math.round(h.y)});},idle:(cls,kit,front,n,dt)=>{const out=[];for(let i=0;i<n;i++){const t=i*(dt||0.05);out.push(mbAs(cls,()=>renderRigImg(front,90,70,mbRig(cls,kit),cls,t),kit).toDataURL());}return out;},mbAtk:(cls,kit)=>{for(const k in MBF)delete MBF[k];const F=mbFrames(cls,kit);return [1,-1].map(fv=>F.atk[fv].concat(F.idle[fv]).map(fr=>fr.c.toDataURL()));},cards:{grCard,duelCard,winnerCard,challengeCard},lookWide:lk=>lookPortraitWide(lk).toDataURL(),grRefresh:()=>grRefresh(),setSeason:v=>{SEASON=v;},setPathView:v=>setPathView(v),starsCall:(k,a)=>starsCall(k,a),setGRM:v=>{GRM=v;grBarUpd();},setSTARS:v=>{STARS=v;},grWatch:v=>grWatch(v),grSection:()=>grSection(),get GRS(){return GRS;},persist:()=>persist(),nftTest:items=>{NFTS=items;nftModal();},nftDrop:n=>nftShowDrop(n),SC,get S(){return S;},get AUTO(){return AUTO;},autoAfter:r=>autoAfter(r),get STARS(){return STARS;},updateFightBtn,setPick:v=>{pickSel=v;},get fight(){return fight;},closeModal,setTab,startFight,testRoom:r=>!!buildRoom(r),enterRoom:r=>enterRoom(r,'progress'),testArt:(lk)=>{const a=sideArt(lk);lookPortrait(lk);return !!a;},modalOpen:()=>!$('modal').hidden,vsTest:(a,b)=>openModal('<div class="sheet px px-gold"><div class="rw-title">VS</div>'+dvsPair(a,b)+'</div>')};
   const hot=window.claude&&window.claude.hot;if(hot&&hot.snapshot)hot.snapshot(()=>({save:S}));
 }
 const hot=window.claude&&window.claude.hot;

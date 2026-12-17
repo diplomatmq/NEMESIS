@@ -449,6 +449,32 @@ class PostgreSQLAdapter:
             except Exception:
                 pass
 
+    def ensure_id_defaults(self):
+        """v445: give every app_* table's «id» column a counter if it has none. A table made by an older schema had
+        «id INTEGER PRIMARY KEY» without SERIAL: every INSERT that leaves id out (the NFT prizes: nft_drops) failed with
+        «null value in column id». Safe to run at every start: tables that already count are left alone."""
+        conn = self._get_connection()
+        fixed = []
+        try:
+            cur = conn.cursor()
+            cur.execute("""SELECT table_name FROM information_schema.columns
+                           WHERE table_schema='public' AND table_name LIKE 'app\\_%%' AND column_name='id'
+                             AND column_default IS NULL AND data_type IN ('integer','bigint')""")
+            for (t,) in cur.fetchall():
+                seq = f"{t}_id_seq"
+                cur.execute(f'CREATE SEQUENCE IF NOT EXISTS "{seq}"')
+                cur.execute(f'ALTER TABLE "{t}" ALTER COLUMN id SET DEFAULT nextval(\'"{seq}"\')')
+                cur.execute(f'ALTER SEQUENCE "{seq}" OWNED BY "{t}".id')
+                cur.execute(f'SELECT setval(\'"{seq}"\', COALESCE((SELECT MAX(id) FROM "{t}"), 0) + 1, false)')
+                fixed.append(t)
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            log.error(f"ensure_id_defaults failed: {e}")
+        if fixed:
+            log.warning(f"id counters added to: {', '.join(fixed)}")
+        return fixed
+
     def commit(self):
         """Commit the current transaction."""
         conn = self._get_connection()

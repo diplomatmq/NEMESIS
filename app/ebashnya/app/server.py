@@ -2477,7 +2477,13 @@ def _item_diff(old, new):
         unseen += sum(1 for u_ in so_ - sn_ if u_ not in B and u_ < u_old)
     for it in fresh:
         f = as_int(it.get("fused"), 0, 999)
-        if f > deep + 1 + unseen // 2:
+        # v442: several fusions can fall between two accepted saves (fusing a fused item again within 6 s, a lost
+        # connection, a refused save) — every one goes one step deeper. The game counts them (st.fuse); that counter is
+        # itself held to the items gone (see the counters in _eco_check).
+        sa_, sb_ = old.get("st") if isinstance(old.get("st"), dict) else {}, new.get("st") if isinstance(new.get("st"), dict) else {}
+        dfuse = max(1, min(20, as_int(sb_.get("fuse"), 0, 10**9) - as_int(sa_.get("fuse"), 0, 10**9),
+                           len(gone) + unseen - 1))          # k fusions in a chain eat at least k+1 items
+        if f > deep + dfuse + unseen // 2:
             return f"новая вещь со слиянием ×{f}, а глубже ×{deep} в тигле не было", 0, 0, 0
     if need and len(gone) + unseen < 2 * need:
         return f"новых вещей после слияния {need}, а ушло всего {len(gone)}", 0, 0, 0
@@ -9113,6 +9119,10 @@ def ev_log(user, body):
     w = _ev_rate.get(uid)
     if not w or now - w[0] > 600:
         w = _ev_rate[uid] = [now, 0]
+    stuck = body.get("stuck")
+    if isinstance(stuck, dict) and w[1] < 400:
+        w[1] += 20        # v443: the game found its «Сражаться» button held and let it go — the log says what held it
+        log.warning("fight button %s %s: %s", stuck.get("kind") or "stuck", uid, json.dumps(stuck, ensure_ascii=False)[:700])
     evs = body.get("ev")
     if not isinstance(evs, list):
         return 400, {"ok": False}
