@@ -7167,7 +7167,11 @@ def _nft_row(r):
     return {"id": r[0], "name": r[1], "room": r[2], "ts": int(r[3] * 1000), "status": r[4], "st": NFT_ST.get(r[4], r[4]), "link": r[5] or ""}
 
 def _nft_list(uid):
-    return [_nft_row(r) for r in db.execute("SELECT id, name, room, ts, status, link FROM nft_drops WHERE uid=? ORDER BY id DESC", (uid,))]
+    # v454: «id» is TEXT on the live PostgreSQL, so ORDER BY id sorts as text («10» before «9»); the list is short and is
+    # ordered here by the real number instead. Newest first, as before.
+    rows = list(db.execute("SELECT id, name, room, ts, status, link FROM nft_drops WHERE uid=?", (uid,)))
+    rows.sort(key=lambda r: as_int(float(r[0] or 0), 0, 10**12), reverse=True)
+    return [_nft_row(r) for r in rows]
 
 def _admins_tell(text, markup=None):
     for a in ADMIN_IDS:
@@ -7272,12 +7276,16 @@ def nft_mine(user):
 def nft_withdraw(user, body):
     uid, nid = user["id"], as_int(body.get("id"), 0, 10**12)
     with db_lock:
-        r = db.execute("SELECT name, status FROM nft_drops WHERE id=? AND uid=?", (nid, uid)).fetchone()
+        # v454: «id» of app_nft_drops is TEXT on the live PostgreSQL (the table came from the bot's migration, not from our
+        # CREATE), so a numeric parameter gave «operator does not exist: text = integer» and «Вывести» answered 500. The id is
+        # compared as text — the very number here — which SQLite also matches against its INTEGER column by affinity.
+        sid = str(nid)
+        r = db.execute("SELECT name, status FROM nft_drops WHERE id=? AND uid=?", (sid, uid)).fetchone()
         if not r:
             return 404, {"ok": False, "reason": "not found"}
         if r[1] != "new":
             return 200, {"ok": True, "items": _nft_list(uid)}
-        db.execute("UPDATE nft_drops SET status='pending', req_ts=? WHERE id=?", (time.time(), nid))
+        db.execute("UPDATE nft_drops SET status='pending', req_ts=? WHERE id=?", (time.time(), sid))
         db.commit()
         who = _who(uid)
         items = _nft_list(uid)
@@ -7317,12 +7325,13 @@ def nft_callback(cq):
         return
     act, nid = (parts[1], as_int(parts[2], 0, 10**12)) if len(parts) == 3 else ("", 0)
     with db_lock:
-        r = db.execute("SELECT uid, name, status FROM nft_drops WHERE id=?", (nid,)).fetchone()
+        # v454: same reason as in nft_withdraw — the id of app_nft_drops is TEXT on the live base, compare it as text
+        r = db.execute("SELECT uid, name, status FROM nft_drops WHERE id=?", (str(nid),)).fetchone()
         if not r or r[2] != "pending" or act not in ("d", "r"):
             tg_try("answerCallbackQuery", callback_query_id=cq["id"], text="Эта заявка уже закрыта")
             return
         st = "done" if act == "d" else "rejected"
-        db.execute("UPDATE nft_drops SET status=?, done_ts=? WHERE id=?", (st, time.time(), nid))
+        db.execute("UPDATE nft_drops SET status=?, done_ts=? WHERE id=?", (st, time.time(), str(nid)))
         db.commit()
         pm = db.execute("SELECT can_pm FROM players WHERE id=?", (r[0],)).fetchone()
     m = cq.get("message") or {}
@@ -7439,7 +7448,10 @@ def nft_command(msg):
         if low.startswith(("тест", "test")):
             got = _nft_give(me, 0, "Тестовая выдача командой /nft тест")
             return tg("sendMessage", chat_id=chat, text=f"Выдал тебе тестовое NFT «{got['name']}» (#{got['id']}). Открой игру → Задания → «Мои награды».")
-        rows = db.execute("""SELECT d.id, d.uid, d.name, d.room, d.ts, d.status, p.name, p.username FROM nft_drops d
+        # v454: the two «name» columns must not share a name — psycopg2's RealDictCursor keeps one key per name, so a row
+        # came back with 7 values instead of 8 and the report died with «/nft: tuple index out of range» (and showed the
+        # player's name in place of the prize's). Aliased, the positions stay: 2 the prize, 6 the player, 7 the username.
+        rows = db.execute("""SELECT d.id, d.uid, d.name, d.room, d.ts, d.status, p.name AS p_name, p.username AS p_username FROM nft_drops d
                              LEFT JOIN players p ON p.id=d.uid ORDER BY d.id DESC""").fetchall()
         rolls = as_int(_kv_get("nft:rolls", 0), 0, 10**12)
         queued = [(int(k[4:]), v) for k, v in db.execute("SELECT k, v FROM kv WHERE k LIKE 'nfq:%'").fetchall() if k[4:].isdigit()]
