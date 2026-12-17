@@ -35,7 +35,11 @@ PUBLIC = os.path.join(HERE, "public")
 CARDS = os.path.join(HERE, "cards")
 os.makedirs(CARDS, exist_ok=True)
 
-INIT_MAX_AGE = 24 * 3600      # Telegram sign-in data older than a day is refused
+# v451: a Mini App keeps the sign-in it was launched with for as long as its page lives, and a reload inside Telegram
+# cannot ask for a new one (the sign-in only comes with a fresh launch). So the old one-day limit killed the whole
+# game — the fight permit, the cloud save, the stars all answered «not signed in» — for anyone who left the game open
+# (or folded it away) for a day. A month covers any ordinary session; a leaked sign-in still goes stale on its own.
+INIT_MAX_AGE = 30 * 24 * 3600
 ROOM_SECONDS = 12             # a fair player needs at least the 15 s cooldown plus the fight per room; 12 s leaves slack
 ROOM_SLACK = 3                # rooms allowed on top of the time budget (network hiccups, retries)
 TOP_N = 10
@@ -1607,13 +1611,17 @@ def _session_ok(uid, sid):
 
 def session_ping(user, body):
     sid = _clean_id(body.get("sid"))
+    now = time.time()
     with db_lock:
-        r = db.execute("SELECT sid, dev FROM sessions WHERE uid=?", (user["id"],)).fetchone()
+        r = db.execute("SELECT sid, dev, ts FROM sessions WHERE uid=?", (user["id"],)).fetchone()
         if r and sid and r[0] != sid:
             return 200, {"ok": False, "taken": True, "dev": r[1] or ""}   # v395: which device holds it — the same phone is told so
-        if sid:
+        # v452: this ping runs every 20 s for every player who has the game open, and it used to write and commit every time —
+        # hundreds of players kept the global lock (and the database) busy for nothing, which is what made other requests wait.
+        # The row only has to say which launch owns the account, so «ts» is refreshed once a minute instead.
+        if sid and (not r or r[0] != sid or now - (r[2] or 0) > 60):
             db.execute("INSERT OR REPLACE INTO sessions(uid, sid, dev, ts) VALUES(?,?,?,?)",
-                       (user["id"], sid, _clean_id(body.get("dev")), time.time()))
+                       (user["id"], sid, _clean_id(body.get("dev")), now))
             db.commit()
     return 200, {"ok": True}
 
@@ -4563,7 +4571,7 @@ def stars_invoice(user, body):
     try:
         r = tg("createInvoiceLink", title=f"{n} звёзд для еБашни",
                description="Звёзды на счёт героя: пропуски отдыха и автофарм, удача, сброс навыков и пути.",
-               payload=payload, provider_token="", currency="XTR", prices=[{"label": f"{n} звёзд", "amount": n}])
+               payload=payload, provider_token="", currency="XTR", prices=[{"label": f"{n} звёзд", "amount": n}], _tries=3)
     except Exception as e:
         log.warning("createInvoiceLink: %s", e)
         return 200, {"ok": False, "reason": "tg"}
@@ -4583,10 +4591,11 @@ def stars_precheckout(q):
     """Telegram asks right before taking the money: the invoice must be ours and for this player. Answered within 10 s."""
     pl, fr = _star_payload(q.get("invoice_payload")), (q.get("from") or {}).get("id")
     ok = bool(pl) and pl[0] == fr and pl[1] == q.get("total_amount") and q.get("currency") == "XTR"
-    if ok:
-        with db_lock:
-            ok = db.execute("SELECT 1 FROM players WHERE id=?", (fr,)).fetchone() is not None
-    tg("answerPreCheckoutQuery", pre_checkout_query_id=q["id"], ok=ok,
+    # v453: the answer must reach Telegram inside its 10 s, and this used to wait for the global lock (a lookup in players,
+    # once per payment) behind another player's save. A late answer is a payment Telegram cancels — the player reads
+    # «сервер не ответил, звёзды не списаны». Telegram asks only about an invoice this very bot made, and the payload holds
+    # the payer and the sum, so the check above is the whole decision and the database is left out of it entirely.
+    tg("answerPreCheckoutQuery", pre_checkout_query_id=q["id"], ok=ok, _tries=2, _timeout=3,
        **({} if ok else {"error_message": "Не получилось оформить покупку. Открой игру заново и попробуй ещё раз."}))
 
 def stars_paid(msg):
@@ -9600,10 +9609,27 @@ chips();load();
 
 # ---------------------------------------------------------------- bot: /start opens the game, inline "raid" invites a group
 def tg(method, **params):
-    req = urllib.request.Request(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
-                                 data=json.dumps(params).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=40) as r:
-        return json.loads(r.read())
+    """Bot API call. A transient network failure (a reset or a timeout on a mobile network) used to lose the call outright:
+    one lost «answerPreCheckoutQuery» makes Telegram cancel a paid invoice, and the player sees the stars never arrive
+    («сервер не ответил, звёзды не списаны»). Critical calls ask for retries (_tries) and a shorter deadline (_timeout,
+    Telegram waits only 10 seconds for the pre-checkout answer); every other call keeps the single attempt."""
+    tries = max(1, int(params.pop("_tries", 1)))
+    timeout = float(params.pop("_timeout", 40))
+    body = json.dumps(params).encode()
+    last = None
+    for i in range(tries):
+        req = urllib.request.Request(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+                                     data=body, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError:
+            raise                                   # Telegram answered with a real error: a retry changes nothing
+        except (urllib.error.URLError, OSError) as e:
+            last = e
+            if i + 1 < tries:
+                time.sleep(0.5 * (i + 1))
+    raise last
 
 def tg_multipart(method, files, **params):
     """Bot API call with file parts. files: {field: (filename, bytes, content_type)}."""

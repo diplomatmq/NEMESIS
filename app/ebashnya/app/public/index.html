@@ -3411,7 +3411,15 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   const API=(window.EMBER_API||'/api').replace(/\/$/,''),BOT=window.EMBER_BOT||'',APP=window.EMBER_APP||'game';
   const at=v=>!!(tg&&tg.isVersionAtLeast&&tg.isVersionAtLeast(v));
   const U=tg&&tg.initDataUnsafe||{};
-  async function call(path,body){const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Init-Data':tg?tg.initData:''},body:body?JSON.stringify(body):undefined});if(r.status===429){/* anti-spam (v194): too many requests in a minute */const t=Date.now();if(!N._slowT||t-N._slowT>8000){N._slowT=t;try{toast('Слишком много действий подряд — подожди минутку',null);}catch(e){}}}if(!r.ok){N._errReason='';try{const j=await r.clone().json();N._errReason=(j&&j.reason)||'';}catch(e){}throw new Error(r.status);}return r.json();}
+  /* v452: a request that never comes back (a phone that has just left the background, a connection the WebView dropped) used to
+     leave the page waiting for ever: the fight button, the cloud save and the shop all looked «не отвечает» until a restart.
+     Every call now gives up after msec (15 s by default) and reports a plain «timeout». v453: an old WebView without
+     AbortController keeps working, simply without the deadline. */
+  async function call(path,body,msec){const ac=typeof AbortController==='function'?new AbortController():null,tm=ac?setTimeout(()=>ac.abort(),msec||15000):0;let r;
+    try{r=await fetch(API+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Init-Data':tg?tg.initData:''},body:body?JSON.stringify(body):undefined,signal:ac?ac.signal:undefined});}
+    catch(e){if(e&&e.name==='AbortError')throw new Error('timeout');throw e;}
+    finally{if(tm)clearTimeout(tm);}
+    if(r.status===429){/* anti-spam (v194): too many requests in a minute */const t=Date.now();if(!N._slowT||t-N._slowT>8000){N._slowT=t;try{toast('Слишком много действий подряд — подожди минутку',null);}catch(e){}}}if(r.status===401){/* v451: the sign-in this page was launched with has grown too old. Everything the server answers used to look like a plain «сервер не ответил»; the player is told the one thing that helps — open the game again. */const t=Date.now();if(!N._authT||t-N._authT>20000){N._authT=t;try{toast('Вход устарел — закрой и открой игру заново в Telegram',null);}catch(e){}}}if(!r.ok){N._errReason='';try{const j=await r.clone().json();N._errReason=(j&&j.reason)||'';}catch(e){}throw new Error(r.status);}return r.json();}
   /* group context: Telegram tells which chat the game was opened from */
   N.startParam=()=>U.start_param||new URLSearchParams(location.search).get('startapp')||'';
   /* which raid: an admin's chat event (button «Бить босса» carries rg_<chat>) wins, then the group the game was opened from */
@@ -3439,7 +3447,9 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   N.sid=Math.random().toString(36).slice(2,10)+Date.now().toString(36);
   N.saveGet=()=>tg?call('/save?dev='+N.dev+'&sid='+N.sid).then(r=>{if(r&&typeof r.admin!=='undefined')window.__EMBER_ADMIN=!!r.admin;return r;}):Promise.resolve(null);
   N.ping=()=>tg?call('/session/ping',{sid:N.sid,dev:N.dev}):Promise.resolve(null);
-  N.savePut=(data,keep)=>{if(!tg)return Promise.resolve(null);return fetch(API+'/save',{method:'POST',keepalive:!!keep,headers:{'Content-Type':'application/json','X-Init-Data':tg.initData},body:JSON.stringify(Object.assign({},data,{sid:N.sid,dev:N.dev}))}).then(r=>r.ok?r.json():null).catch(()=>null);};
+  N.savePut=(data,keep)=>{if(!tg)return Promise.resolve(null);const p=fetch(API+'/save',{method:'POST',keepalive:!!keep,headers:{'Content-Type':'application/json','X-Init-Data':tg.initData},body:JSON.stringify(Object.assign({},data,{sid:N.sid,dev:N.dev}))}).then(r=>r.ok?r.json():null).catch(()=>null);
+    /* v452: an upload that never answers must not hold the save queue for ever — the hero stopped being saved and nothing said so */
+    return Promise.race([p,new Promise(res=>setTimeout(()=>res(null),25000))]);};
   N.raidHit=(dmg,room)=>call('/raid/hit',{ci:N.chat(),dmg,room});
   N.raidClaim=()=>call('/raid/claim',{ci:N.chat()});
   /* duels: a challenge link anyone can take; the server fights it out with the two heroes' numbers */
@@ -3451,7 +3461,7 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   N.duelAccept=id=>call('/duel/accept',{id});
   N.duelDirect=tag=>call('/duel/direct',{tag});
   N.duelDecline=id=>call('/duel/decline',{id});N.duelCancel=id=>call('/duel/cancel',{id});
-  N.duelCard=(id,image)=>call('/duel/card',{id,image});
+  N.duelCard=(id,image)=>call('/duel/card',{id,image},45000);   // v453: the card carries a picture — give the upload time
   N.ghostFind=room=>call('/ghost?room='+room);
   N.ghostFight=(tag,room)=>call('/ghost/fight',{tag,room});
   N.duelMine=()=>call('/duel/mine');
@@ -3475,7 +3485,11 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   N.starsInvoice=n=>call('/stars/invoice',{n});
   N.starsMode=test=>call('/admin/stars',{test});
   /* Telegram's own payment sheet: resolves 'paid' | 'cancelled' | 'failed' | 'pending' */
-  N.payInvoice=link=>new Promise(res=>{if(!tg||!tg.openInvoice||!at('6.1')){res('unsupported');return;}try{tg.openInvoice(link,st=>res(st));}catch(e){res('failed');}});
+  N.payInvoice=link=>new Promise(res=>{if(!tg||!tg.openInvoice||!at('6.1')){res('unsupported');return;}let done=false;const fin=s=>{if(done)return;done=true;res(s);};
+    /* v452: Telegram does not always call back (the app is folded away on the payment screen). The wallet used to stay locked
+       for the rest of the session — every later purchase tap did nothing at all. «pending» says the money may still be coming. */
+    setTimeout(()=>fin('pending'),180000);
+    try{tg.openInvoice(link,st=>fin(st));}catch(e){fin('failed');}});
   N.giftFind=q=>call('/gift/find'+(q?'?q='+encodeURIComponent(q):''));N.giftSend=o=>call('/gift/send',o);N.giftTake=seen=>call('/gift/take',{seen:seen||0});
   N.starsBuy=(item,n,extra)=>call('/stars/buy',Object.assign({item,n},extra||{}));
   /* v216: a skip carries a one-time key, so a retry after a lost answer is never charged twice; no answer in 15 s counts as none */
@@ -3496,7 +3510,7 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   N._share=async(text,image,link,button,duel)=>{
     const inl=!!(tg&&at('6.7')&&tg.switchInlineQuery);
     try{
-      const r=await call('/share/prepare',{text,image,link,button,duel,inline_ok:inl?1:0});
+      const r=await call('/share/prepare',{text,image,link,button,duel,inline_ok:inl?1:0},45000);   // v453: the picture makes the card slowly — give the upload time
       if(r&&r.id&&tg&&at('8.0')&&tg.shareMessage){
         const sent=await new Promise(res=>{
           let done=0;const fin=v=>{if(done)return;done=1;res(v);};
@@ -6072,6 +6086,9 @@ async function cloudFlush(keep=false){
   return true;}
 setInterval(()=>{if(cloudDirty)cloudPush(false);},6000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){try{if(fight&&fight.f.done&&!fight.handled){fight.handled=true;finishFight();}}catch(e){}if(saveTimer)persistNow();if(cloudDirty)cloudPush(true);}});  // v289: a won fight counts even if the app is closed during the victory pause
+/* v451: a phone that folded the game away drops its connection; coming back, the first requests used to fail for a while
+   («игра не отвечает» until the next scheduled attempt). The cloud is picked up at once when it never connected. */
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&cloudOn()&&(!cloudReady||CLOUD.st==='err')){cloudSync.n=0;cloudSync();}});
 /* v246: the server refused a save no honest game can make (edited by hand): the hero goes back to the last one the server kept */
 async function badSave(why,stuck){if(badSave.busy)return;badSave.busy=1;CLOUD.bad=1;cloudDirty=false;clearTimeout(saveTimer);saveTimer=0;
   if(AUTO.on){AUTO.on=false;AUTO.farm=null;updAuto();}
@@ -6130,8 +6147,10 @@ async function cloudSync(){
    is told it is another window, and a window the player is looking at takes the game back by itself (reloading the cloud save). */
 function lockOut(dev){if(CLOUD.taken)return;CLOUD.taken=true;cloudDirty=false;try{if(AUTO.on){AUTO.on=false;AUTO.farm=null;updAuto();}}catch(e){}
   const same=!!(dev&&window.EmberNet&&dev===EmberNet.dev);
-  if(same){let last=0;try{last=+sessionStorage.getItem('ember.retake')||0;}catch(e){}
-    const retake=()=>{if(document.visibilityState!=='visible')return false;if(Date.now()-last<60000)return false;
+  if(same){/* v452: the mark was read once, so after the first take-back the once-a-minute guard never grew — two windows of the
+      same phone could reload each other on every 20 s ping («игра сама перезагружается»). It is re-read on every attempt now. */
+    const retake=()=>{if(document.visibilityState!=='visible')return false;let last=0;try{last=+sessionStorage.getItem('ember.retake')||0;}catch(e){}
+      if(Date.now()-last<60000)return false;
       try{sessionStorage.setItem('ember.retake',String(Date.now()));sessionStorage.removeItem('ember.adopt');}catch(e){}location.reload();return true;};
     if(retake())return;document.addEventListener('visibilitychange',()=>{if(CLOUD.taken)retake();});}
   const show=()=>{openModal(`<div class="sheet px px-gold"><div class="rw-title">${same?'Игра открыта в другом окне':'Игра открыта на другом устройстве'}</div>
@@ -8886,7 +8905,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='449';
+const APP_VER='453';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 let lastErr='',lastErrAt=0;
@@ -9410,7 +9429,9 @@ let fightGoPending=false,fightGoAt=0,fightRequest=0;
 let stuckSentAt=0;
 function fightUnstick(src){
   const now=Date.now(),seq=(SC.seq||[]).length,modal=!$('modal').hidden;let why='';
-  if(fightGoPending&&now-fightGoAt>12000){fightGoPending=false;fightRequest++;why='pend';}
+  /* v453: the permit request gives up after 4 s (see EmberNet.fightGo), so anything older than 6 s is an answer that never
+     came: the tap used to be told «Ждём ответ сервера…» and the button stayed dead for 12 s. */
+  if(fightGoPending&&now-fightGoAt>6000){fightGoPending=false;fightRequest++;why='pend';}
   if(fight&&fight.f&&fight.f.done&&!fight.handled){fight.handled=true;why+=' done';try{finishFight();}catch(e){fight=null;busy=false;}}
   if(!fight&&busy&&!seq&&!modal&&!duel&&!GRS){busy=false;why+=' busy';}
   if(why&&EmberNet.stuck&&now-stuckSentAt>60000){stuckSentAt=now;
@@ -9814,7 +9835,13 @@ async function starsPay(n){
   if(!inv||!inv.ok){toast('Не удалось открыть оплату. Попробуй ещё раз.',null);return false;}
   const b0=(STARS&&STARS.balance)||0,st=await EmberNet.payInvoice(inv.link);
   if(st==='unsupported'){toast('Обнови Telegram — эта версия не умеет платить звёздами',null);return false;}
-  if(st!=='paid'){if(st==='failed')toast('Оплата не прошла — звёзды не списаны',null);return false;}
+  /* v452: Telegram says «pending» when the money is being processed, and says nothing at all if the app was folded away on the
+     payment screen. The purchase used to end there in silence («не даёт купить») — now the balance is watched for half a minute
+     and the player is told either way. */
+  if(!st||st==='pending'){
+    for(let i=0;i<6;i++){await new Promise(r=>setTimeout(r,i<2?3000:6000));try{const r=await EmberNet.stars();if(r){STARS=r;updStars();starsModalSync();if((r.balance||0)>b0){SFX.play('buff');toast('Звёзды на счету',STAR_ICON);return true;}}}catch(e){}}
+    toast('Оплата ещё обрабатывается — звёзды придут на счёт через минуту',null);return false;}
+  if(st!=='paid'){if(st==='failed')toast('Оплата не прошла — звёзды не списаны',null);else toast('Оплата отменена — звёзды не списаны',null);return false;}
   toast('Оплата прошла — зачисляю звёзды…',STAR_ICON);
   for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,i<5?600:1500));try{const r=await EmberNet.stars();if(r){STARS=r;updStars();starsModalSync();if((r.balance||0)>=b0+n)break;}}catch(e){}}
   SFX.play('buff');return true;}
@@ -9829,8 +9856,15 @@ function starsShort(need,bal){const miss=Math.max(1,need-(bal||0));
     $('stShortPay').onclick=async()=>{const b=$('stShortPay');b.disabled=true;const ok=await starsPay(miss);fin(ok);closeModal();};
     $('stShortNo').onclick=()=>{closeModal();fin(false);};
     $('stShortMore').onclick=()=>{fin(false);closeModal();starsModal();};});}
+/* v450: «Сервер не ответил — звёзды не списаны» used to stand for every failure at once: a lost connection, the rate
+   limit, an expired sign-in. The player is told what really happened, so a broken network is not blamed on the game. */
+function starErr(e){const c=e&&String(e.message||'');
+  if(c==='429')return '';                                     // call() has already said «слишком много действий подряд»
+  if(c==='401')return 'Вход устарел — закрой и открой игру заново, звёзды не списаны';
+  if(!starsOnline()&&!starsLocal())return 'Звёзды работают, когда игра открыта в Telegram';
+  return 'Нет связи с сервером — звёзды не списаны. Проверь интернет и попробуй ещё раз';}
 async function starsCall(kind,arg,again){
-  if(starsBusy)return null;starsBusy=true;let r=null;
+  if(starsBusy)return null;starsBusy=true;let r=null,err=null;
   try{
     // the owner may have switched test / real payments: take the fresh mode before a top-up
     if(starsOnline()&&kind==='topup'){try{const r0=await EmberNet.stars();if(r0)STARS=Object.assign({},STARS||{},r0);}catch(e){}}
@@ -9843,9 +9877,9 @@ async function starsCall(kind,arg,again){
         if(kind==='reset'&&d.balance>=cost)d.freeReset=freeR?null:{kind:arg==='mastery'?'skills':'mastery',until:Date.now()/1000+86400};
         if(d.balance<cost)r={ok:false,reason:'balance',need:cost};else{d.balance-=cost;if(kind==='skips'){d.skips+=arg;d.bought=(d.bought||0)+arg;}if(kind==='class')d.classN++;if(kind==='autofarm')d.auto=1;r={ok:true,cost};}}
       persist();r=Object.assign(starsLocalState(),r);}
-  }catch(e){r=null;}
+  }catch(e){err=e;r=null;}
   starsBusy=false;
-  if(!r){toast(starsOnline()||starsLocal()?'Сервер не ответил — звёзды не списаны':'Звёзды работают, когда игра открыта в Telegram',null);return null;}
+  if(!r){const m=starErr(err);if(m)toast(m,null);return null;}
   STARS=Object.assign({},STARS||{},r);updStars();
   if(r.ok===false&&r.reason==='cls_lock'){CLS_LOCK=true;toast('Смена класса закрыта до конца сезона',null);return null;}
   if(r.ok===false&&r.reason==='balance'){
@@ -9904,9 +9938,9 @@ function giftList(err){const el=$('gfL');if(!el)return;
 function giftBtn(){const b=$('gfGo');if(!b)return;const n=GIFT.n;
   b.innerHTML=GIFT.to?`🎁 Подарить ${n} ${plural(n,'пропуск','пропуска','пропусков')} · ${n} ${STI()}`:'Выбери, кому подарить';b.disabled=!GIFT.to||GIFT.busy;}
 async function giftSend(again){if(!GIFT.to||GIFT.busy)return;const nf=$('gfNote');if(nf)GIFT.note=nf.value;GIFT.busy=1;giftBtn();const to=GIFT.to,n=GIFT.n,note=GIFT.note,k=GIFT.k=again===true&&GIFT.k?GIFT.k:Math.random().toString(36).slice(2,12);
-  let r=null;try{r=await EmberNet.giftSend({to:to.uid,n,note,k});}catch(e){}
+  let r=null,err=null;try{r=await EmberNet.giftSend({to:to.uid,n,note,k});}catch(e){err=e;}
   GIFT.busy=0;
-  if(!r){toast('Сервер не ответил — звёзды не списаны',null);giftBtn();return;}
+  if(!r){const m=starErr(err);if(m)toast(m,null);giftBtn();return;}
   if(r.balance!=null){STARS=Object.assign({},STARS||{},r);updStars();}
   if(!r.ok&&r.reason==='balance'){if(await starsShort(r.need,r.balance)){giftModal(to);GIFT.n=n;GIFT.note=note;const s2=$('gfN');if(s2){s2.value=n;$('gfNV').textContent=n;}const n2=$('gfNote');if(n2)n2.value=note;giftBtn();giftSend(true);}return;}   // v278: the note survives the top-up
   if(!r.ok){toast(esc(r.reason||'Не получилось'),null);giftBtn();return;}
@@ -12712,8 +12746,8 @@ function luckBtns(on){for(const b of luckEl.querySelectorAll('[data-act="lk-agai
 let luckBusy=false;
 async function luckSpin(n,again){if(luckBusy)return;const t=luckToday(),cost=n===10?LUCK.price10:LUCK.price*n;let rolls;
   if(luckOnline()){
-    luckBusy=true;let r=null;try{r=await EmberNet.luck(n);}catch(e){}luckBusy=false;
-    if(!r){toast('Сервер не ответил — звёзды не списаны',null);return;}
+    luckBusy=true;let r=null,err=null;try{r=await EmberNet.luck(n);}catch(e){err=e;}luckBusy=false;
+    if(!r){const m=starErr(err);if(m)toast(m,null);return;}
     {const r2=Object.assign({},r);delete r2.results;STARS=Object.assign({},STARS||{},r2);}updStars();if(r.left!=null)LUCK.left=r.left;
     if(r.ok===false){if(r.reason==='balance'){if(starsReal()&&!again){if(await starsShort(r.need,r.balance))luckSpin(n,true);return;}toast(`Не хватает звёзд: нужно ${r.need}`,STAR_ICON);starsModal();}else if(r.reason==='room')toast(`«Удача» откроется с ${r.need_room||LUCK_ROOM} этажа`,null);else toast('Автомат сейчас не крутится — попробуй позже',null);return;}
     rolls=r.results.map(x=>Object.assign({},x,{online:1}));}
@@ -15425,6 +15459,9 @@ else if(hot&&hot.ready)hot.ready(start);else start(hot&&hot.data||{});
 })();
 </script>
 
-<script>(function(){var b=document.getElementById("boot");if(!b)return;b.className="out";setTimeout(function(){window.__bootStop&&window.__bootStop();b.remove()},400)})()</script>
+<script>(function(){var b=document.getElementById("boot");if(!b)return;b.className="out";setTimeout(function(){window.__bootStop&&window.__bootStop();b.remove()},400)
+/* v452: the log caught taps on «Сражаться» landing on the boot screen («fight button covered … #boot») while the game was
+   already running — a WebView that never let the loading screen go leaves the whole game untouchable. This is the last resort. */
+setTimeout(function(){var x=document.getElementById("boot");if(x)x.remove();},8000)})()</script>
 
 </body></html>
