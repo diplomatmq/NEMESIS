@@ -25,16 +25,23 @@ function load() {
   }
 }
 
-const flatF = il => 1 + 0.11 * (il - 1), pctF = il => 1 + 0.015 * (Math.min(il, 150) - 1);
 const num = (v, d = 0) => (typeof v === 'number' && isFinite(v) ? v : d);
 
 /* The most a legal item of this level, colour and fusion depth can have in one stat.
    Best roll (+15%), then every fusion generation: +10 upgrades (×1.3 or a flat +10 scaled to the level) and the 3-item bonus (+18%),
    finally the last round of upgrades and 10% slack. Forged values are usually tens of times above this. */
-function statMax(slot, k, ilvl, rar, fused) {
+function statMax(it, k) {
+  const {slot, rarity:rar, fused} = it, ilvl = num(it.ilvl, 1);
+  const {flatF, pctF} = L;
   const pct = !!(L.STAT_INFO[k] && L.STAT_INFO[k].pct);
   const b = (MAXB[slot] || {})[k] || 8, m = L.RARITIES[Math.max(0, Math.min(4, rar | 0))].mult;
   let v = (pct ? b * Math.pow(m, 0.6) * pctF(ilvl) : b * m * flatF(ilvl)) * 1.15;
+  // Use the same material/tier multiplier and rounding as makeItem. Keep the
+  // slot bound for inherited stats, without granting every armour the ashen bonus.
+  const tpl = L.TMAP[it.tid];
+  if (tpl && tpl.slot === slot && Number.isInteger(rar) && L.RARITIES[rar]) {
+    v = Math.max(v, L.natMax(k, it));
+  }
   const up = x => (pct ? x + 4 * pctF(ilvl) : Math.max(x * 1.3, x + 11 * flatF(ilvl)));
   for (let g = 0; g < Math.min(fused | 0, 60); g++) v = up(v) * (pct ? 1.09 : 1.18);
   return up(v) * 1.1 + 2;
@@ -66,7 +73,7 @@ function check(sv, rwIl) {
   // carries gear far above his record, honestly. The cap now takes that loot into account.
   let bossIl = 0; try { bossIl = (L && L.grRoom ? L.grRoom(Math.max(1, level)) : 0) + 5 + 2; } catch (e) {}
   const lvlCap = Math.max(floor, room, bossIl, num(rwIl)) + 5;   // v405: + the best item the server itself gave him (group boss pays by the group's boss)
-  let worst = null;
+  let worst = null, ratio = 0;
   for (const it of inv) {
     if (!it || typeof it !== 'object') continue;
     const il = num(it.ilvl, 1), worn = eq[it.slot] === it.uid;
@@ -74,15 +81,14 @@ function check(sv, rwIl) {
     else if (il > lvlCap) add('ilvl', false, `${it.name || 'вещь'} уровня ${il} при рекорде ${floor}`);
     for (const k in it.stats || {}) {
       const old = it.up && !it.upv2 && !(L.STAT_INFO[k] && L.STAT_INFO[k].pct) ? Math.pow(1.08 / 1.025, it.up) : 1;   // made before the upgrade change: the game shrinks it on the next load
-      const v = num(it.stats[k]) / old, mx = statMax(it.slot, k, il, it.rarity, it.fused);
+      const v = num(it.stats[k]) / old, mx = statMax(it, k);
       const r = v / mx;
+      ratio = Math.max(ratio, r);
       const pct = !!(L.STAT_INFO[k] && L.STAT_INFO[k].pct);   // percent stats have hard caps in the game and old versions scaled them higher
       if (r > 1 && (!worst || r * (pct ? 0.5 : 1) > worst.r * (worst.pct ? 0.5 : 1))) worst = { r, worn, pct, msg: `${it.name || 'вещь'} (ур. ${il}${it.fused ? ', слияние ×' + it.fused : ''}): ${k} ${v} при максимуме ~${Math.round(mx)}` };
     }
     if (it.fx) for (const k in it.fx) if (num(it.fx[k]) > 40 * (1 + il * 0.01) * (1 + (it.fused | 0))) add('fx', false, `${it.name || 'вещь'}: свойство ${k} = ${it.fx[k]}`);
   }
-  let ratio = 0;
-  for (const it of inv) if (it && it.stats) for (const k in it.stats) ratio = Math.max(ratio, num(it.stats[k]) / (it.up && !it.upv2 && !(L.STAT_INFO[k] && L.STAT_INFO[k].pct) ? Math.pow(1.08 / 1.025, it.up) : 1) / statMax(it.slot, k, num(it.ilvl, 1), it.rarity, it.fused));
   if (worst) add('stat', worst.r > 1.5 && !worst.pct, worst.msg + (worst.r > 1.5 ? ` (в ${worst.r.toFixed(1)} раза больше)` : ''));
   const items = inv.filter(it => it && eq[it.slot] === it.uid);
   let power = 0;

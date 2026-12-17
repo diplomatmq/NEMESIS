@@ -241,7 +241,7 @@ def display_name(u):
 def as_int(v, lo=0, hi=10**9):
     try:
         return max(lo, min(hi, int(v)))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return lo
 
 def day_id(now=None):
@@ -291,55 +291,48 @@ def _ref_ping(inviter, friend, need, sk, co, gold=0, dust=0, hold=False):
     threading.Thread(target=go, daemon=True).start()
 
 def submit_score(user, body):
-    now = time.time()
-    room, level = as_int(body.get("room")), as_int(body.get("level"), 1, 10000)
-    wins, kills, bosses = as_int(body.get("wins")), as_int(body.get("kills")), as_int(body.get("bosses"))
-    cls = str(body.get("cls", ""))[:20]
+    """Old clients still POST before autosave. Only save_put can advance a record."""
     with db_lock:
-        row = db.execute("SELECT room, first_seen, level, wins, kills, bosses FROM players WHERE id=?", (user["id"],)).fetchone()
-        prev_room, first_seen, p_lvl, p_win, p_kil, p_bos = row if row else (0, now, 1, 0, 0, 0)
-        reason = None
-        # every room needs a won fight, a boss every tenth room, and real time between rooms
-        sv = _save_of(user["id"])
-        if room > wins + 1:
-            reason = "more rooms than wins"
-        elif room > prev_room and user["id"] not in ADMIN_IDS and (not sv or room > as_int(sv.get("maxCleared"), 0, 10**7) + 3):
-            reason = "save behind"
-        elif room >= 50 and bosses < room // 50:
-            reason = "skipped bosses"
-        elif room > prev_room and room > ROOM_SLACK + (now - (first_seen or now)) / ROOM_SECONDS:
-            reason = "too fast"
-        if reason:
-            log.warning("score refused for %s: room %s (prev %s): %s", user["id"], room, prev_room, reason)
-            return 422, {"ok": False, "reason": "refused"}     # v429: no reason for the player
-        # v385 W2: the tower's counters only ever go up — a client that reports a smaller number (an old copy, a reinstall)
-        # cannot lower the record that is already there.
-        level = max(level, p_lvl or 1)
-        wins, kills, bosses = max(wins, p_win or 0), max(kills, p_kil or 0), max(bosses, p_bos or 0)
-        best = max(room, prev_room)
-        reached = now if room > prev_room else None
-        db.execute("""UPDATE players SET name=?, username=?, cls=?, room=?, level=?, kills=?, bosses=?, wins=?, updated=?,
-                      reached=COALESCE(?, reached) WHERE id=?""",
-                   (display_name(user), user.get("username"), cls, best, level, kills, bosses, wins, now, reached, user["id"]))
-        db.commit()
-        # an invited friend just passed a reward floor: tell the one who invited them
-        rb = db.execute("SELECT ref_by FROM players WHERE id=?", (user["id"],)).fetchone()
-        steps = [st for st in REF_STEPS if prev_room < st[0] <= best] if rb and rb[0] else []
-        trusted = _ref_trusted(user["id"]) if steps else True
-    # v289: a clan levels up only by tower bosses its members beat on the way up (a new record past a 50th floor; farming
-    # does not move players.room). A jump of hundreds of floors at once (a first sync, a moved save) does not count.
-    # v290: a deeper boss is worth more — floor/50 (the 1000th floor's boss gives 20)
-    nb = sum(b // 50 for b in range((prev_room // 50 + 1) * 50, best + 1, 50)) if 0 < best - prev_room <= 200 and prev_room > 0 else 0
-    if nb > 0:
-        with db_lock:
-            cid = _clan_of(user["id"])
-            if cid:
-                db.execute("UPDATE clans SET xp=COALESCE(xp,0)+? WHERE id=?", (nb, cid))
-                db.commit()
-    if steps:   # several stages at once (a fast climb): one message with the last of them and the sum
-        _ref_ping(rb[0], display_name(user), steps[-1][0], sum(x[1] for x in steps), sum(x[2] for x in steps),
-                  sum(x[3] for x in steps), sum(x[4] for x in steps), hold=not trusted)
-    return 200, {"ok": True, "room": best}
+        row = db.execute("SELECT room FROM players WHERE id=?", (user["id"],)).fetchone()
+    return 200, {"ok": True, "room": (row[0] or 0) if row else 0}
+
+def _publish_progress(user, sv):
+    """Publish the validated save and clan XP in the same transaction. Caller holds db_lock.
+    Return referral arguments for delivery only after the commit and outside the lock."""
+    uid, now = user["id"], time.time()
+    cls = CLS_RU.get(sv.get("cls"))
+    if not cls:
+        return
+    row = db.execute("SELECT room, first_seen, level, wins, kills, bosses, ref_by, cls FROM players WHERE id=?", (uid,)).fetchone()
+    if not row:
+        return
+    prev, first_seen, lvl, wins, kills, bosses, inviter, old_cls = row
+    prev = prev or 0
+    st, room = sv["st"], sv["maxCleared"]
+    if room > st["wins"] + 1 or st.get("bosses", 0) < room // 50:
+        return
+    # Keep the independent leaderboard speed limit. A later save can publish a delayed record.
+    if room > prev and room > ROOM_SLACK + (now - (_epoch(first_seen) or now)) / ROOM_SECONDS:
+        room = prev
+    best = max(room, prev)
+    values = (best, max(sv["level"], lvl or 1), max(st["wins"], wins or 0),
+              max(st.get("kills", 0), kills or 0), max(st.get("bosses", 0), bosses or 0))
+    if values == (prev, lvl, wins, kills, bosses) and cls == old_cls:
+        return
+    db.execute("""UPDATE players SET name=?, username=?, cls=?, room=?, level=?, wins=?, kills=?, bosses=?, updated=?,
+                  reached=COALESCE(?, reached) WHERE id=?""",
+               (display_name(user), user.get("username"), cls, *values, now, now if best > prev else None, uid))
+    if best <= prev:
+        return
+    if prev and best - prev <= 200 and best // 50 > prev // 50:
+        cid = _clan_of(uid)
+        if cid:
+            nb = sum(range(prev // 50 + 1, best // 50 + 1))
+            db.execute("UPDATE clans SET xp=COALESCE(xp,0)+? WHERE id=?", (nb, cid))
+    steps = [st for st in REF_STEPS if prev < st[0] <= best] if inviter else []
+    if steps:
+        return (inviter, display_name(user), steps[-1][0], *(sum(x[i] for x in steps) for i in range(1, 5)),
+                not _ref_trusted(uid))
 
 def _cls_aliases(key):
     """players.cls holds what the game sent: the class key or its Russian name (older versions). All spellings of one class."""
@@ -1331,6 +1324,7 @@ def _gate_token():
 # Kept in kv 'bans' = {uid: {"n": name, "t": when, "by": admin, "why": text}} and in memory: checked on every request without a query.
 _BANS = None
 _GATE_C = [0.0, False]          # the gate's state, read at most once in 3 s (it was a locked query on every request)
+_GATE_R = [False]               # v450: a refresh is already in flight — everyone else uses the last known state, never queues
 
 def _bans():
     global _BANS
@@ -1346,11 +1340,19 @@ def is_banned(uid):
     return uid not in ADMIN_IDS and str(uid) in (_BANS if _BANS is not None else {})
 
 def _gate_closed_fast():
+    """The gate's state from memory. The writer thread keeps it fresh (v450: the fight permit and every read no longer
+    queue on db_lock for it); a request only refreshes it itself when the cache has gone stale — and even then a single
+    request does the read while the others keep going with the last known state."""
     now = time.time()
-    if now - _GATE_C[0] > 3:
+    if now - _GATE_C[0] <= 3 or _GATE_R[0]:
+        return _GATE_C[1]
+    _GATE_R[0] = True
+    try:
         with db_lock:
             _GATE_C[1] = gate_closed()
-        _GATE_C[0] = now
+            _GATE_C[0] = time.time()
+    finally:
+        _GATE_R[0] = False
     return _GATE_C[1]
 
 def gate_pass(u, fields):
@@ -1403,7 +1405,7 @@ def gate_set(u, body):
         ids = _gate_ids()
         if "on" in body:
             _kv_set("gate", "1" if body.get("on") else "0")
-            _GATE_C[0] = 0.0
+            _GATE_C[1], _GATE_C[0] = bool(body.get("on")), time.time()   # v450: the toggle is reflected at once, no request refresh needed
             log.info("gate %s by %s", "CLOSED" if body.get("on") else "opened", u["id"])
         if body.get("add") not in (None, ""):
             a = str(body.get("add")).strip().lstrip("@")
@@ -2504,9 +2506,8 @@ def _eco_check(uid, old, new):
     except ValueError:
         prev = None
     a, b = _eco_of(old), _eco_of(new)
-    if new.get("starsMig") and not old.get("starsMig"):
-        _kv_set(f"eco:{uid}", json.dumps({"t": now}))
-        return None, None
+    # Legacy stars converted to cores once. The migration never exempts the rest of the save.
+    migrated = as_int(old.get("stars"), 0, 10**9) if new.get("starsMig") and not old.get("starsMig") else 0
     if not isinstance(prev, dict):
         prev = {"t": now - 3600}         # the first look at this player: as if his last save were an hour ago
     dt = max(0.0, now - (prev.get("t") or now))
@@ -2534,12 +2535,15 @@ def _eco_check(uid, old, new):
         new_items = sum(1 for it in new["inv"] if isinstance(it, dict) and as_int(it.get("uid"), 0, 10**12) > a["mu"])
     removed = max(0, a["n"] - (b["n"] - new_items))
     allow_c = min(ECO_CAP_H * 3600 / 30 * 7 + 20, bc0 + fights * 7 + dt / 3600 * 2) + removed * 3 + dc
-    gc = b["c"] - a["c"]
+    gc = b["c"] - a["c"] - migrated
     # v430: dust and experience have running allowances of their own, like gold
     dust_f = (2 + room * 0.12) * 1.15 * 2 * 8 * 2.5
     xp_f = (18 + room * 7 + room * room * 0.05) * 3 * 1.5 * 2 * 1.6 * 1.3 + (18 + room * 7) * 1.2
     bd0 = prev.get("bd") if isinstance(prev.get("bd"), (int, float)) else dust_f
     bx0 = prev.get("bx") if isinstance(prev.get("bx"), (int, float)) else xp_f / 4
+    # One starter margin through level five, consumed like other XP.
+    if a["room"] <= 40 and old.get("level", 1) == 1 and not prev.get("starter"):
+        bx0 += sum(_xp_need(lv) for lv in range(1, 5))
     capf = ECO_CAP_H * 3600 / 30 + 20
     allow_d = min(capf * dust_f, bd0 + fights * dust_f / 4 + dt / 3600 * ECO_SLACK_H * dust_f) + dd + salv
     allow_x = min(capf * xp_f, bx0 + fights * xp_f / 4 + dt / 3600 * ECO_SLACK_H * xp_f / 4) + dx * 1.6
@@ -2555,7 +2559,7 @@ def _eco_check(uid, old, new):
     bl0 += as_int(_kv_get(f"wlv:{uid}", 0), 0, 10**6)     # v439: wheel levels the server rolled before the first eco look
     allow_l = max(bl0, min(5.0, bl0 + wins_d * 0.05))      # v439: the server's own wheel levels are kept whole
     wheel_lv = 0
-    if gx > allow_x * ECO_HARD_X and as_int(new.get("level"), 1, 10**6) > as_int(old.get("level"), 1, 10**6):
+    if gx > allow_x * (1.2 if not fights else ECO_HARD_X) and as_int(new.get("level"), 1, 10**6) > as_int(old.get("level"), 1, 10**6):
         lv_n = as_int(new.get("level"), 1, 10**6)
         rest_x = gx - allow_x
         while rest_x > 0 and wheel_lv < int(allow_l) and lv_n - wheel_lv > as_int(old.get("level"), 1, 10**6):
@@ -2565,36 +2569,19 @@ def _eco_check(uid, old, new):
         if rest_x <= 0:
             gx = min(gx, allow_x)
     lvl_down = as_int(new.get("level"), 1, 10**6) < as_int(old.get("level"), 1, 10**6)
-    def keep(spend):
-        st = {"t": now, "bw": round(allow_w, 1), "bc": round(allow_c, 1), "bd": round(allow_d, 1), "bx": round(allow_x, 1),
-              "bl": round(allow_l, 2)}
-        if spend:
-            st.update(bw=round(max(0.0, allow_w - max(0, gained)), 1), bc=round(max(0.0, allow_c - max(0, gc)), 1),
-                      bd=round(max(0.0, allow_d - max(0, gd)), 1), bx=round(max(0.0, allow_x - max(0, gx)), 1),
-                      bl=round(max(0.0, allow_l - wheel_lv), 2))
-        _kv_set(f"eco:{uid}", json.dumps(st))
-        db.execute("DELETE FROM kv WHERE k=?", (f"wlv:{uid}",))
     strict = fights == 0          # v431: with no fight in between only the server's payouts and the hour's slack explain a gain
-    # v447: a brand-new hero (level ≤ 20, floor ≤ 40) is not refused for EXPERIENCE: there the first rooms have no rest, and
-    # a few quick fights and the starter rewards land between two saves in ways the budget doesn't foresee («опыта +426
-    # (ур. 1 → 5)» refused a newcomer). Gold, dust and cores are still checked; the floors are held by the pace check.
-    newbie = as_int(new.get("level"), 1, 10**6) <= 20 and as_int(new.get("maxCleared"), 0, 10**7) <= 40
     if (gd > ECO_HARD_X * allow_d or (strict and gd > allow_d * 1.2)) and gd > 50:
-        keep(False)
         return f"пыли +{int(gd)}, запас {int(allow_d)}", None
-    if (gx > ECO_HARD_X * allow_x or (strict and gx > allow_x * 1.2)) and gx > 100 and not lvl_down and not newbie:
-        keep(False)
+    if (gx > ECO_HARD_X * allow_x or (strict and gx > allow_x * 1.2)) and gx > 100 and not lvl_down:
         return f"опыта +{int(gx)} (ур. {old.get('level')} → {new.get('level')}), запас {int(allow_x)}", None
     msg = None
     if gained > allow_w:
         msg = f"богатство +{int(gained)} за {_ac_dur(dt) if dt >= 1 else 'мгновенно'} ({fights} боёв), запас {int(allow_w)}"
         if gained > ECO_HARD_X * allow_w or (fights == 0 and gained > allow_w * 1.2 + 100):
-            keep(False)
             return msg, None
     if gc > allow_c:
         m2 = f"ядер +{gc}, запас {int(allow_c)}"
         if (gc > ECO_HARD_X * allow_c or (fights == 0 and gc > allow_c * 1.2)) and gc > 3:          # v431: was > 50 — five cores a save went through forever
-            keep(False)
             return m2, None
         msg = msg or m2
     # v430: the counters the daily quests read can't run ahead of the fights and the gold either
@@ -2613,14 +2600,17 @@ def _eco_check(uid, old, new):
             # without playing. A fight still running at a save loses nothing: its kills come with the next save, the one
             # that brings the fight, and 40 a fight covers them.
             new["st"]["kills"] = as_int(so.get("kills"), 0, 10**12) + int(fights * 40 + (10 if fights else 0))
-            new["_rd"] = 1
             continue
         if dst(k) > lim:
-            keep(False)
             return f"счётчик {k} +{dst(k)}, можно {int(lim)}", None
-    keep(False)
-    _UNSPENT.setdefault(uid, {})[f"eco:{uid}"] = _kv_get(f"eco:{uid}", "")
-    keep(True)
+    # A rejected batch must not mint another allowance on every retry.
+    undo = _UNSPENT.setdefault(uid, {})
+    for key in (f"eco:{uid}", f"wlv:{uid}"):
+        undo[key] = _kv_get(key, "")
+    state = {"t": now, "starter": 1, "bw": max(0, allow_w - max(0, gained)), "bc": max(0, allow_c - max(0, gc)),
+             "bd": max(0, allow_d - max(0, gd)), "bx": max(0, allow_x - max(0, gx)), "bl": max(0, allow_l - wheel_lv)}
+    _kv_set(f"eco:{uid}", json.dumps(state))
+    db.execute("DELETE FROM kv WHERE k=?", (f"wlv:{uid}",))
     return None, msg
 
 # ---- v257 pace check: wins, floors and levels can't grow faster than fights can be fought
@@ -2691,6 +2681,7 @@ def _paid_bypass(uid, old, new):
         m_free = False
         if new.get("mNew289") and not old.get("mNew289") and not _kv_get(f"mnf:{uid}", ""):
             m_free = True
+            _UNSPENT.setdefault(uid, {})[f"mnf:{uid}"] = ""
             _kv_set(f"mnf:{uid}", str(int(time.time())))
         for k, v in sa.items():
             if str(k).startswith("m_") and (m_free or as_int(new.get("level"), 1, 10**6) < 35):
@@ -2706,11 +2697,11 @@ def _paid_bypass(uid, old, new):
 # ---- v432 fight permits: the rest between fights is kept by the SERVER. Before a tower fight the game asks /api/fight/go;
 # the server answers yes only when the hero's rest is over (its own clock: rest by floor, clan perk, ×0.9), right after a
 # rest skip was spent (stars_skip clears it), or from a small credit for the wheel's «Сброс отдыха» (1 % of spins: credit
-# 0.03 a fight, one to start, at most 3). Each yes is a permit; a save may bring no more fights than permits since the
-# previous one (+3). A phone whose rest was zeroed by hand (F12) gets «wait N s» and its fights are not counted.
+# 0.03 a fight, one to start, at most 3). Each yes is a permit; a save uses new permits, any carried from an unfinished fight,
+# and a bounded allowance for lost replies. A phone whose rest was zeroed by hand (F12) gets «wait N s» and its fights are not counted.
 FTK_GRACE_H = 48         # players who have never asked a permit keep the old time pace for this long after the update
 
-# v447: the permits live in MEMORY, and «/api/fight/go» takes no database lock at all. Before, it waited for db_lock behind
+# v447: fight_go issues permits in memory. Gate refresh and first registration can still use the database. Before, it waited for db_lock behind
 # every other player's save (the v429-v432 checks made a save hold the lock much longer): with many players on, the answer
 # came after seconds or never — and the «Сражаться» button did nothing (log «fight button nothing … pend:true»). Now the
 # permit is answered from memory at once; a writer thread stores the changed ones in kv «ftk:<uid>» every few seconds, and
@@ -2799,6 +2790,7 @@ def _ftk_writer():
                     _kv_set(f"ftk:{u}", v)
                 if time.time() - _REST_CFG["t"] > 30:
                     _rest_cfg_refresh()
+                _GATE_C[1], _GATE_C[0] = gate_closed(), time.time()   # v450: keep the gate off the request path (no lock for reads)
                 db.commit()
         except Exception as e:                       # never let the writer die: try those again next time
             log.error("permit writer: %s", e)
@@ -2812,7 +2804,7 @@ def _ftk_writer():
 def fight_go(user, body):
     uid, now = user["id"], time.time()
     if not rate_ok(uid, "fightgo"):
-        return 200, {"ok": False, "wait": 1}
+        return 200, {"ok": False, "reason": "slow", "wait": 1}
     # v447: memory only — no db_lock (see _FTK)
     fl = _FLOOR.get(uid, 0) + 1
     perk = _PERK_REST.get(uid, 35)          # not seen yet: the largest clan perk, so the server is never stricter than the game
@@ -2909,6 +2901,7 @@ def _ftk_skip(uid):
         _FTK[uid] = v
         _FTK_DIRTY.add(uid)
 
+PACE_PB_MAX = 4        # v448: permits given but not yet seen as fights (a save came while the fight was on) — carried this many at most
 PACE_UB_MAX = 6.0        # v447: fights without a permit (the server's answer was lost) that real time can cover at most
 PACE_CAP_H = 0.25        # v431: at most 15 min of rest-paced fights saved up — with the app closed nobody fights, and autofarm's
                          # catch-up spends a rest skip per fight (counted apart, star_ledger «skip-used»)
@@ -2921,7 +2914,8 @@ def _pace_check(uid, old, new, old_ts):
     every few seconds (F12) climbed ~15 floors each, thousands an hour, while the client sent them as fast as it liked."""
     now = time.time()
     try:
-        prev = json.loads(_kv_get(f"pace:{uid}", "null") or "null")
+        stored = _kv_get(f"pace:{uid}", "")
+        prev = json.loads(stored or "null")
     except ValueError:
         prev = None
     t0 = prev.get("t") if isinstance(prev, dict) else None
@@ -2929,51 +2923,56 @@ def _pace_check(uid, old, new, old_ts):
     if not t0:
         # the first look: from the server's own first sight of the player (the save's timestamp is the phone's word)
         fs = db.execute("SELECT first_seen FROM players WHERE id=?", (uid,)).fetchone()
-        first = float((fs[0] if fs else 0) or now)
-        t0 = max(now - 30 * 86400, min(now - 3600, first))
+        first = (_epoch(fs[0]) if fs else 0) or now
+        t0 = max(now - 30 * 86400, min(now, first))
     dt = max(0.0, now - t0)
     a, bb = _eco_of(old), _eco_of(new)
-    lv = as_int(old.get("level"), 1, 10**6)
-    rest = _rest_floor_s(as_int(old.get("maxCleared"), 0, 10**7) + 1) * (1 - (clan_perk_of(uid).get("rest", 0) or 0) / 100)   # v289: a clan's shorter rest
-    if rest < 20:
-        _fk0 = _ftk(uid)
-        _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": float(PACE_PLUS), "k": int(_fk0.get("n") or 0) if _fk0 else None}))
-        return None                     # the owner turned rest (almost) off: nothing to hold the pace by
-    used = db.execute("SELECT COALESCE(SUM(n),0) AS used FROM star_ledger WHERE uid=? AND what='skip-used' AND ts>?",
-                      (uid, t0)).fetchone()[0] or 0
-    cap = PACE_CAP_H * 3600 / rest * PACE_X + PACE_PLUS
-    base = float(b0) if isinstance(b0, (int, float)) else float(PACE_PLUS)     # an old record (no «b» yet) starts with the old slack once
-    allow = min(cap, base + dt / rest * PACE_X) + int(used)
     fights = bb["f"] - a["f"]
     floors = bb["room"] - a["room"]
-    levels = as_int(new.get("level"), 1, 10**6) - lv
-    # v432: fights against the permits the server gave since the previous save (the time pace stays as a second fence)
+    levels = as_int(new.get("level"), 1, 10**6) - as_int(old.get("level"), 1, 10**6)
+    wins = new["st"]["wins"] - as_int((old.get("st") or {}).get("wins"))
+    if floors > wins and uid not in ADMIN_IDS:
+        return f"этажей +{floors} при {wins} новых победах"
+    bosses = new["st"]["bosses"] - as_int((old.get("st") or {}).get("bosses"))
+    if uid not in ADMIN_IDS and bosses != bb["room"] // 50 - a["room"] // 50:
+        return "число побед над боссами не совпадает с пройденными этажами"
+
+    rest = _rest_floor_s(a["room"] + 1) * (1 - (clan_perk_of(uid).get("rest", 0) or 0) / 100)
     fk = _ftk(uid)
-    k0 = prev.get("k") if isinstance(prev, dict) and isinstance(prev.get("k"), (int, float)) else None
-    # v447: a fight the game started without a permit because the server did not answer in time (bad mobile internet,
-    # a busy server) is let through when it fits the rest: a bank «ub» grows one fight per rest of real time (at most
-    # PACE_UB_MAX) and each such fight spends one. So a lost answer no longer stops an honest player, and blocking the
-    # permit request (F12) still cannot make the fights come faster than the rest.
-    ub_cap = max(PACE_UB_MAX, cap)             # an offline stretch can hold as many rest-paced fights as the time pace allows
-    ub0 = prev.get("ub") if isinstance(prev, dict) and isinstance(prev.get("ub"), (int, float)) else 3.0
-    ub = min(ub_cap, float(ub0) + dt / rest * PACE_X)
-    permits = None
-    if fk is not None and k0 is not None:      # (the first look with permits only sets the starting count)
-        permits = max(0, int(fk.get("n") or 0) - int(k0))
-    elif uid not in ADMIN_IDS and fk is None and _FTK_T0[0] and now - _FTK_T0[0] > FTK_GRACE_H * 3600:
-        permits = 0                            # a game that never asks (an old version still open on a phone)
-    # v447: a brand-new hero (level ≤ 20, floor ≤ 40) is not held to permits: while the game is still connecting to the
-    # server it fights without asking, and the first floors have almost no rest («боёв +10 без разрешения (разрешений 0)»
-    # refused a newcomer). The time pace below still holds him.
-    newbie = as_int(new.get("level"), 1, 10**6) <= 20 and as_int(new.get("maxCleared"), 0, 10**7) <= 40
-    if permits is not None and uid not in ADMIN_IDS and not newbie:
-        extra = fights - permits
-        if extra > ub:
-            _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(min(cap, allow), 2),
-                                                "k": (int(fk.get("n") or 0) - permits) if fk is not None else None, "ub": round(ub, 2)}))
-            return f"боёв +{fights} без разрешения сервера (разрешений {permits}, по времени можно ещё {int(ub)})"
-        ub -= max(0, extra)
-    kk = int(fk.get("n") or 0) if fk is not None else None
+    kk = int(fk.get("n") or 0) if fk else 0
+    prev = prev if isinstance(prev, dict) else {}
+    k0 = prev.get("k")
+    # PostgreSQL rounds ledger timestamps to seconds. Once migrated, advance by row id
+    # only after accepting the save, so consecutive skips within a second count once each.
+    cursor = prev.get("skip_id")
+    if cursor is None:
+        cursor = db.execute("SELECT MAX(id) FROM star_ledger WHERE uid=? AND what='skip-used' AND ts<=?",
+                            (uid, t0)).fetchone()[0] or 0
+    last_id, used = db.execute("SELECT MAX(id), COALESCE(SUM(n),0) FROM star_ledger WHERE uid=? AND what='skip-used' AND id>?",
+                               (uid, cursor)).fetchone()
+    used = int(used or 0)
+    # Even on the first floors with no rest, a save cannot add unlimited fights.
+    interval = max(1.0, rest)
+    cap = PACE_CAP_H * 3600 / max(20, interval) * PACE_X + PACE_PLUS
+    base = float(b0) if isinstance(b0, (int, float)) else float(PACE_PLUS)
+    elapsed = dt / interval * PACE_X
+    allow = min(cap, base + elapsed) + used
+    ub = min(max(PACE_UB_MAX, cap), float(prev.get("ub", 3.0)) + elapsed)
+    pb = 0
+    if rest >= 20 and uid not in ADMIN_IDS:
+        # Count all newly issued permits before limiting what carries over. A mid-fight
+        # save can arrive between /fight/go and the win, even in a batch of many fights.
+        permits = max(0, kk - int(k0 or 0))
+        available = min(PACE_PB_MAX, max(0, int(prev.get("pb", 0)))) + permits
+        pb = min(PACE_PB_MAX, max(0, available - fights))
+        # A paid skip can also explain a lost permit request, never a second fight.
+        extra = max(0, fights - max(available, used))
+        newbie = new["level"] <= 20 and bb["room"] <= 40
+        grace = not fk and (not _FTK_T0[0] or now - _FTK_T0[0] <= FTK_GRACE_H * 3600)
+        if not newbie and not grace:
+            if extra > ub:
+                return f"боёв +{fights} без разрешения сервера (доступно {available}, пропусков {used}, по времени ещё {int(ub)})"
+            ub -= extra
     def span():
         return ("за " + _ac_dur(dt)) if dt >= 1 else "мгновенно"
     why = None
@@ -2984,12 +2983,12 @@ def _pace_check(uid, old, new, old_ts):
     elif levels > allow * 5 + 5:
         why = f"уровней +{levels} {span()}"
     if why:
-        # a refused save spends nothing, but the time keeps counting from here
-        _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(min(cap, allow), 2), "ub": round(min(PACE_UB_MAX, float(ub0) + dt / rest), 2)}))
         return why
-    spent = max(fights, floors, 0)
-    _UNSPENT.setdefault(uid, {})[f"pace:{uid}"] = json.dumps({"t": now, "b": round(min(cap, allow), 2), "k": k0, "ub": round(float(ub0), 2)})
-    _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(max(0.0, min(cap, allow) - spent), 2), "k": kk, "ub": round(max(0.0, ub), 2)}))
+    # Roll back the exact old cursor, time and balances if a later check fails.
+    _UNSPENT.setdefault(uid, {})[f"pace:{uid}"] = stored
+    balance = min(cap, max(0, allow - max(fights, floors, 0)))
+    _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": balance, "k": kk, "ub": ub,
+                                        "pb": pb, "skip_id": last_id or cursor}))
     return None
 
 _eco_soft = {}        # uid -> why the server refused his save; the anti-cheat check puts it on the list
@@ -2998,21 +2997,28 @@ REFUSE_TELL_GAP = 3600   # the owners hear about one player's refused saves at m
 SAVE_BAD_TXT = "прогресс не прошёл проверку сервера"   # v429: the player is told no reason and no number — they were a recipe
 REFUSE_HIDE_N = 3       # v429: this many refused saves in a day hide the player from the tops (the owner decides on a ban)
 
-def _refused(uid, why):
+def _refused(uid, why, data):
     """Caller holds db_lock. A save was refused: the anti-cheat list gets the player with the reason, the owners get a message."""
-    _eco_soft[uid] = "сервер не принял сохранение: " + why
     try:
         rc = json.loads(_kv_get(f"rfc:{uid}", "null") or "null")
     except ValueError:
         rc = None
+    # Autosave, a manual flush and a closing WebView may deliver the same rejected
+    # snapshot. Reject each request but count the incident only once.
+    now = time.time()
+    payload = {k: v for k, v in data.items() if k != "savedAt"}
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    if isinstance(rc, dict) and rc.get("digest") == digest and 0 <= now - rc.get("t", 0) < 60:
+        return
+    log.warning("save refused for %s: %s", uid, why)
+    _eco_soft[uid] = "сервер не принял сохранение: " + why
     day = q_day()
     n = (rc.get("n", 0) if isinstance(rc, dict) and rc.get("d") == day else 0) + 1
-    _kv_set(f"rfc:{uid}", json.dumps({"d": day, "n": n}))
+    _kv_set(f"rfc:{uid}", json.dumps({"d": day, "n": n, "t": now, "digest": digest}))
     if n >= REFUSE_HIDE_N and uid not in ADMIN_IDS:
         db.execute("UPDATE players SET flagged=1 WHERE id=?", (uid,))
         why = why + f" — {n}-й отказ за сутки, игрок скрыт из топа"
     _kv_set(f"refused:{uid}", json.dumps({"t": time.time(), "why": why}, ensure_ascii=False))   # v257: for good (friend rewards)
-    now = time.time()
     k = f"acn:{uid}"
     try:
         last = float(_kv_get(k, "0") or 0)
@@ -3024,7 +3030,7 @@ def _refused(uid, why):
     pl = db.execute("SELECT name, username FROM players WHERE id=?", (uid,)).fetchone()
     name, un = (pl[0] if pl else "") or "Игрок", (pl[1] if pl else "") or ""
     txt = (f"🛡 Сервер не принял сохранение\n{name}{' @' + un if un else ''} (id {uid}): {why}.\n\n"
-           "Герой возвращён к последнему честному сохранению, игрок записан в Анти-чит (⚙ Меню → Анти-чит).")
+           "Сервер отклонил изменения. Подробности доступны в разделе «Анти-чит».")
     def send():
         for a in ADMIN_IDS:
             try:
@@ -3080,7 +3086,9 @@ def _fresh_bad(uid, d):
     st = d.get("st") if isinstance(d.get("st"), dict) else {}
     mats = d.get("mats") if isinstance(d.get("mats"), dict) else {}
     inv = d.get("inv") if isinstance(d.get("inv"), list) else []
-    checks = (("этаж", as_int(d.get("maxCleared"), 0, 10**7), 15), ("уровень", as_int(d.get("level"), 1, 10**6), 15),
+    checks = (("поражения", st.get("losses", 0), 40), ("боссы", st.get("bosses", 0), 0),
+              ("убийства", st.get("kills", 0), (st.get("wins", 0) + st.get("losses", 0)) * 40 + 10),
+              ("этаж", as_int(d.get("maxCleared"), 0, 10**7), 15), ("уровень", as_int(d.get("level"), 1, 10**6), 15),
               ("победы", as_int(st.get("wins"), 0, 10**9), 40), ("золото", as_int(d.get("gold"), -10**15, 10**15), 20000 + g),
               ("пыль", as_int(mats.get("dust"), 0, 10**15), 2000 + dd), ("ядра", as_int(mats.get("core"), 0, 10**12), 10 + c),
               ("вещей", len(inv), 25 + i))
@@ -3098,6 +3106,8 @@ def _save_impossible(d):
     at most at its wins since v224; 5 of slack for very old saves). Returns why, or None."""
     try:
         lv = int(d.get("level") or 1)
+        if d.get("xp", 0) >= _xp_need(lv):
+            return "опыт превышает порог следующего уровня"
         sk = d.get("skills") or {}
         spent = sum(int(v) for v in sk.values() if isinstance(v, (int, float)) and v > 0) if isinstance(sk, dict) else 0
         if spent > lv:
@@ -3116,11 +3126,38 @@ def save_put(user, body):
         return 400, {"ok": False}
     # v385 SECURITY: the owner is always the account the signed Telegram launch data names — a value in the body is ignored
     data["owner"] = user["id"]
-    raw = json.dumps(data, ensure_ascii=False)
+    # The legacy stars field was retired. A client cannot re-arm the conversion.
+    data["starsMig"], data["stars"] = 1, 0
+    st = data.get("st")
+    if not isinstance(st, dict) or not isinstance(data.get("inv"), list):
+        return 400, {"ok": False}
+    if data.get("cls") is not None and not isinstance(data["cls"], str):
+        return 400, {"ok": False}
+    for obj, key, low, high in ((data, "level", 1, 10000), (data, "maxCleared", 0, 10**7),
+                                (data, "xp", 0, 10**15),
+                                *((st, k, 0, 10**9) for k in ("wins", "losses", "bosses", "kills"))):
+        v = obj.get(key, low)
+        if type(v) is not int or not low <= v <= high:
+            return 400, {"ok": False}
+        obj[key] = v
+    # Wipe marks can contain fractional milliseconds from time.time().
+    generation = data.get("gen", 0)
+    if type(generation) not in (int, float) or not 0 <= generation <= 10**14:
+        return 400, {"ok": False}
+    if generation:
+        data["gen"] = min(generation, int(time.time() * 1000) + 60000)
+    if user["id"] not in ADMIN_IDS:
+        data["room"] = data["maxCleared"] + 1
+    # Same ordering as playScore(), independent of the client's score field.
+    score = (st["wins"] + st["losses"]) * 10**6 + data["maxCleared"] * 1000 + data["level"]
     try:
-        score = float(body.get("score") or 0)
-        ts = min(float(body.get("ts") or 0), time.time() * 1000 + 60000)
-    except (ValueError, TypeError):
+        ts = float(body.get("ts") or 0)
+        if not math.isfinite(ts) or ts < 0:
+            return 400, {"ok": False}
+        ts = min(ts, time.time() * 1000 + 60000)
+        raw = json.dumps(data, ensure_ascii=False, allow_nan=False)
+        reported_kills = st["kills"]
+    except (ValueError, TypeError, OverflowError):
         return 400, {"ok": False}
     sid, dev = _clean_id(body.get("sid")), _clean_id(body.get("dev"))
     with db_lock:
@@ -3159,108 +3196,70 @@ def save_put(user, body):
                 return 200, {"ok": 0, "score": cur[0], "gen": base_gen}
         if cur and gen == cur_gen and (cur[0] > score or (cur[0] == score and cur[1] > ts)):
             return 200, {"ok": 0, "score": cur[0]}
+        uid = user["id"]
+        _UNSPENT.pop(uid, None)
+
+        def reject(reason, stuck=False):
+            _unspend(uid)
+            _refused(uid, reason, data)
+            db.commit()
+            ac_enqueue(uid, time.time())
+            return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": int(stuck)}
+
+        try:
+            old = json.loads(cur[2]) if cur else None
+        except (ValueError, TypeError):
+            old = None
+        genuine_restart = bool(cur and gen > cur_gen and not lowered and not jumped)
+        if cur and not genuine_restart and not isinstance(old, dict):
+            log.error("Cannot read stored save for %s", uid)
+            return 500, {"ok": False}
         bad = _save_impossible(data)
         if bad:
-            log.warning("save refused for %s: %s", user["id"], bad)
-            _refused(user["id"], bad)
-            db.commit()
-            ac_enqueue(user["id"], time.time())          # the anti-cheat list gets him too
-            # the copy the server holds is no better (saved before this rule): there is nothing honest to go back to
-            srv_bad = bool(cur and _save_impossible(json.loads(cur[2]) if isinstance(cur[2], str) else {}))
-            return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 1 if srv_bad else 0}
-        # v430: a «Новая игра» (a newer generation back on the first floor) and the very first save of a player must look like
-        # a hero that has just started; every other save — whatever generation number it carries — is checked against the
-        # stored one. Before, a save with another «gen» skipped every check (with W2 in shadow it was only written to the log).
-        genuine_restart = bool(cur and gen > cur_gen and not lowered and not jumped)
+            return reject(bad, bool(old and _save_impossible(old)))
         if not cur or genuine_restart:
-            fresh_bad = _fresh_bad(user["id"], data)
+            fresh_bad = _fresh_bad(uid, data)
             if fresh_bad:
-                log.warning("new hero refused for %s: %s", user["id"], fresh_bad)
-                _refused(user["id"], fresh_bad)
-                db.commit()
-                return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
-            forged = _forged_new(user["id"], {}, data)      # v429: a brand-new hero's first save is checked for forged gear too
-            if forged:
-                log.warning("first save refused for %s: %s", user["id"], forged)
-                _refused(user["id"], forged)
-                db.commit()
-                return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
-        if cur and not genuine_restart:
-            try:
-                old = json.loads(cur[2]) if isinstance(cur[2], str) else None
-            except ValueError:
-                old = None
-            if isinstance(old, dict):
-                # v430: the pace first (it holds the fights the economy then trusts); an allowance spent by a check that
-                # passed is given back when a later check refuses the save (_UNSPENT)
-                _UNSPENT.pop(user["id"], None)
-                fast = _pace_check(user["id"], old, data, cur[1])
-                if fast:
-                    log.warning("save refused for %s: %s", user["id"], fast)
-                    _refused(user["id"], fast)
-                    db.commit()
-                    ac_enqueue(user["id"], time.time())
-                    return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
-                hard, soft = _eco_check(user["id"], old, data)
-                if hard:
-                    _unspend(user["id"])
-                    log.warning("save refused for %s: %s", user["id"], hard)
-                    _refused(user["id"], hard)
-                    db.commit()
-                    ac_enqueue(user["id"], time.time())
-                    return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
-                if soft:
-                    log.info("economy (only noted): %s %s", user["id"], soft)
-                bypass = _paid_bypass(user["id"], old, data)
-                if bypass:
-                    _unspend(user["id"])
-                    log.warning("save refused for %s: %s", user["id"], bypass)
-                    _refused(user["id"], bypass)
-                    db.commit()
-                    ac_enqueue(user["id"], time.time())
-                    return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
-                forged = _forged_new(user["id"], old, data)
-                if forged:
-                    _unspend(user["id"])
-                    log.warning("save refused for %s: %s", user["id"], forged)
-                    _refused(user["id"], forged)
-                    db.commit()
-                    ac_enqueue(user["id"], time.time())
-                    return 200, {"ok": 0, "bad": SAVE_BAD_TXT, "stuck": 0}
-        restarted = bool(cur and gen > cur_gen and not lowered and not jumped)
-        if restarted:
+                return reject(fresh_bad)
+        else:
+            # Out-of-order uploads must never rewind a counter and free up fights.
+            before = old.get("st") or {}
+            if (any(st[k] < as_int(before.get(k)) for k in ("wins", "losses", "bosses")) or
+                    data["maxCleared"] < as_int(old.get("maxCleared")) or data["level"] < as_int(old.get("level"), 1)):
+                return 200, {"ok": 0, "score": cur[0]}
+            # The economy relies on the fight count, so validate the pace first.
+            fast = _pace_check(uid, old, data, cur[1])
+            if fast:
+                return reject(fast)
+            hard, soft = _eco_check(uid, old, data)
+            if hard:
+                return reject(hard)
+            if soft:
+                log.info("economy (only noted): %s %s", uid, soft)
+            bypass = _paid_bypass(uid, old, data)
+            if bypass:
+                return reject(bypass)
+        forged = _forged_new(uid, {} if genuine_restart or not cur else old, data)
+        if forged:
+            return reject(forged)
+        if genuine_restart:
             _restart_hero(user["id"], data, cur[2])
-        elif cur:
-            # v385 W2: a hero can never lose floors, wins or kills the tower already recorded. A phone that kept an old
-            # copy, a lost write or a cheat that sent a smaller number gets them back — nobody slips to the first floor.
-            row = db.execute("SELECT room, level, wins, kills, bosses FROM players WHERE id=?", (user["id"],)).fetchone()
-            if row:
-                st = data.get("st")
-                if not isinstance(st, dict):
-                    st = data["st"] = {}
-                mr = max(as_int(data.get("maxCleared"), 0, 10**7), row[0] or 0)
-                ml = max(as_int(data.get("level"), 1, 10000), row[1] or 1)
-                mw = max(as_int(st.get("wins"), 0, 10**9), row[2] or 0)
-                mk = max(as_int(st.get("kills"), 0, 10**9), row[3] or 0)
-                mb = max(as_int(st.get("bosses"), 0, 10**9), row[4] or 0)
-                rd = data.pop("_rd", None)       # v436: the eco check cut the kills counter — store the cut number
-                if rd or (mr, ml, mw, mk, mb) != (data.get("maxCleared"), data.get("level"), st.get("wins"), st.get("kills"), st.get("bosses")):
-                    data["maxCleared"], data["level"] = mr, ml
-                    st["wins"], st["kills"], st["bosses"] = mw, mk, mb
-                    raw = json.dumps(data, ensure_ascii=False)
-        db.execute("INSERT OR REPLACE INTO saves(uid, data, score, ts) VALUES(?,?,?,?)", (user["id"], raw, score, ts))
+        if not cur or genuine_restart:
+            # Do not let a new hero inherit the previous season's skips or XP allowance.
+            last = db.execute("SELECT MAX(id) FROM star_ledger WHERE uid=? AND what='skip-used'", (uid,)).fetchone()[0]
+            _kv_set(f"pace:{uid}", json.dumps({"t": time.time(), "b": PACE_PLUS, "k": (_ftk(uid) or {}).get("n", 0),
+                                                "skip_id": last or 0}))
+            db.execute("DELETE FROM kv WHERE k=?", (f"eco:{uid}",))
+        # Only the checked save feeds the leaderboard. Never copy legacy score claims back into the hero.
+        if st["kills"] != reported_kills:
+            raw = json.dumps(data, ensure_ascii=False)
+        db.execute("INSERT OR REPLACE INTO saves(uid, data, score, ts) VALUES(?,?,?,?)", (uid, raw, score, ts))
         # v447: what the fight permit needs (it reads memory only): the record floor and, every 10 min, the clan rest perk
         _pk = None
         if time.time() - _PERK_T.get(user["id"], 0) > 600:
             _PERK_T[user["id"]] = time.time()
             _pk = clan_perk_of(user["id"]).get("rest", 0) or 0
-        _ftk_seen(user["id"], data.get("maxCleared"), _pk)
-        # v222: the top shows the class the hero plays now — a class change without a new record used to leave the old one there
-        nc = str(data.get("cls") or "")
-        if nc in CLS_RU:
-            pc = db.execute("SELECT cls FROM players WHERE id=?", (user["id"],)).fetchone()
-            if pc and _cls_key(pc[0] or "") != nc:
-                db.execute("UPDATE players SET cls=? WHERE id=?", (CLS_RU[nc], user["id"]))
+        referral = _publish_progress(user, data)
         if dev:
             _kv_set(f"sdev:{user['id']}", dev)       # which device wrote last: another device starting up takes this save as it is
         if gen:
@@ -3270,6 +3269,10 @@ def save_put(user, body):
         if not cur:
             _qbase_all(user["id"])      # the very first save: today's quests count from it
         db.commit()
+        _ftk_seen(user["id"], data["maxCleared"], _pk)
+        _UNSPENT.pop(user["id"], None)
+    if referral:
+        _ref_ping(*referral)
     ac_enqueue(user["id"], time.time())
     return 200, {"ok": 1}
 
@@ -3536,8 +3539,8 @@ _rl_lock = threading.Lock()
 _rl_hits = collections.defaultdict(collections.deque)
 RL = {                       # action: (times, seconds)
     "post": (150, 60),
-    "wheel": (30, 60),       # v439: one spin per won fight
-    "fightgo": (40, 60),     # v432: a fight permit; autofarm's catch-up asks one a second at most       # any request that changes something: far above what playing needs
+    "wheel": (60, 60),       # one spin per won fight, including catch-up
+    "fightgo": (60, 60),     # catch-up can use a skip every 1.25 seconds
     "giftfind": (40, 60),
     "duel_new": (10, 3600), "duel_direct": (1, 15), "duel_answer": (30, 60),
     "gr_new": (6, 600), "gr_join": (20, 60), "gr_public": (8, 600), "gr_start": (10, 60), "gr_kick": (20, 60),
@@ -4463,7 +4466,7 @@ def ghost_fight(user, body):
             return 200, {"ok": False, "reason": "none"}
         gid = t[0]
         off = db.execute("SELECT room, ts FROM ghost_offers WHERE uid=? AND gid=?", (uid, gid)).fetchone()
-        if not off or now - off[1] > 2 * 3600:
+        if not off or now - off[1] > 2 * 3600 or off[0] != _FLOOR.get(uid, 0) + 1 or off[0] % 50 == 0:
             return 200, {"ok": False, "reason": "expired"}
         if db.execute("SELECT 1 FROM duels WHERE kind='ghost' AND from_uid=? AND to_uid=? AND created>?", (uid, gid, off[1] - 1)).fetchone():
             return 200, {"ok": False, "reason": "taken"}          # one fight per meeting
@@ -4471,6 +4474,10 @@ def ghost_fight(user, body):
         R, err = _fight(uid, gid, _seed(did))
         if not R:
             return 200, {"ok": False, "reason": err}
+        # A ghost also finishes through finishFight and consumes one tower fight.
+        _, permit = fight_go(user, {"mode": "progress"})
+        if not permit["ok"]:
+            return 200, permit
         R["room"] = off[0]
         db.execute("""INSERT INTO duels(id, from_uid, from_snap, created, to_uid, to_snap, result, done_at, kind)
                       VALUES(?,?,?,?,?,?,?,?, 'ghost')""", (did, uid, "{}", now, gid, "{}", json.dumps(R), now))
@@ -4599,7 +4606,7 @@ def stars_paid(msg):
         db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, n, "topup", n, time.time()))
         partner_credit(uid, n)
         db.commit()
-    log.info("stars paid: %s +%s (%s)", uid, n, charge)
+    log.info("stars paid: %s +%s", uid, n)
     try:
         tg("sendMessage", chat_id=msg["chat"]["id"], parse_mode="HTML", text=f"⭐ <b>Оплата прошла: +{n} ★</b>\n\nЗвёзды на счёте героя. Возвращайся в башню!",
            reply_markup={"inline_keyboard": [[{"text": "Войти в башню", "web_app": {"url": WEBAPP_URL}}]]})
@@ -7185,11 +7192,11 @@ def nft_boss(user, body):
     now = time.time()
     with db_lock:
         sv = _save_of(uid) or {}
-        top = max(as_int(sv.get("maxCleared"), 0, 10**7), _player_room(uid) or 0)
+        top = as_int(sv.get("maxCleared"), 0, 10**7)
         # only a boss beaten for the first time on the climb: each floor rolls once per player, ever (farming it again,
         # or starting over with «Новая игра», gives nothing), and it has to be the new record, not one far below it
         done = as_int(_kv_get(f"nftmax:{uid}", 0), 0, 10**7)
-        if room > top + 50 or room < top // 50 * 50 or room <= done:
+        if room > top or room < top // 50 * 50 or room <= done:
             return 200, {"ok": True, "nft": None}
         flagged = is_flagged(uid)
         last = float(_kv_get(f"nftlast:{uid}", 0) or 0)
@@ -8972,7 +8979,11 @@ class Handler(BaseHTTPRequestHandler):
             u, f = self.signed()
             if not u:
                 return self.send_json(401, {"ok": False, "reason": "not signed in"})
-            ensure_player(u)
+            # v450: a registered hero is already in the players table — don't make every read queue behind the global lock
+            # only to touch «seen». Registration, «seen» and the daily activity still happen on the first contact (a player
+            # not yet in _FLOOR) and on every save. Same idea as the /api/fight/go fast path in do_POST.
+            if u["id"] not in _FLOOR:
+                ensure_player(u)
             if path == "/api/gate":
                 return self.send_json(*gate_get(u, f))
             if not gate_pass(u, f):     # v354: the game is shut — only the owner and those he let in
@@ -9133,9 +9144,11 @@ class Handler(BaseHTTPRequestHandler):
         u, f = self.signed()
         if not u:
             return self.send_json(401, {"ok": False, "reason": "not signed in"})
-        if path not in ("/api/stars/invoice", "/api/stars/skip") and not rate_ok(u["id"], "post"):
+        if path not in ("/api/stars/invoice", "/api/stars/skip", "/api/fight/go") and not rate_ok(u["id"], "post"):
             return self.send_json(429, {"ok": False, "reason": "slow"})
-        is_new = ensure_player(u)
+        # Known fighters are already registered. Keep signature, ban, gate and
+        # fight-specific rate checks, but don't queue behind every autosave to mark seen.
+        is_new = False if path == "/api/fight/go" and u["id"] in _FLOOR else ensure_player(u)
         body = self.body(600_000 if path in ("/api/share/prepare", "/api/duel/card") else 2_000_000 if path == "/api/save" else 16_384 if path == "/api/ev" else 4096)
         if body is None:
             return self.send_json(413, {"ok": False})

@@ -3285,7 +3285,7 @@ const a=Math.floor(Math.min(h.max-h.hp,Math.round(amt)));
       let item=null;{const r=rng()<0.04*k?4:rng()<0.38*k?3:2;item={rarity:r,ilvl:R+5};if(r===4&&b>=GR_DEMON_B&&rng()<0.05)item.demonic=1;} // v242: demonic only from the 20th boss, 1 legendary in 20 (was 1 in 5 from any)
       return {gold,xp,dust,core,item};});}
   const raidTryDmg=room=>{const r=Math.max(1,room);return Math.round(curve(r-1,0.24,0.006)*(500+4*r));};
-  return {capFx,SIGS,farmQuality,raidTryDmg,mulberry32,clamp,RARITIES,BOSS_TABLE,SHOP_TABLE,SLOTS,SLOT_RU,STAT_ORDER,STAT_INFO,TEMPLATES,TMAP,ENEMIES,
+  return {capFx,natMax,flatF,pctF,SIGS,farmQuality,raidTryDmg,mulberry32,clamp,RARITIES,BOSS_TABLE,SHOP_TABLE,SLOTS,SLOT_RU,STAT_ORDER,STAT_INFO,TEMPLATES,TMAP,ENEMIES,
     M_CAP,mUnc,mCap,CLASSES,CLASS_ORDER,CLASS_PICK,SKILLS,SKMAP,classSkills,skillPoints,skillSpent,makeItem,rollRarity,sellPrice,buyPrice,itemScore,itemPower,fmtStat,xpNeed,levelBase,heroStats,grantXp,
     fuseSamples,MEL,KEL,CASTERS,CLASS_TRAIT,PCURVE,pcurve,FQ,normItem,pityK,statLimit,roomProps,roomLayout,fightProps,PATHS,PATH_LV,pathLv,pathOf,LATE_SK,LATE_LV,LATE_REQ,lateCap,lateOf,lateLvl,fxText,modVal,SETS,MODS,CLASS_ALL,dismantle,FORGE_TIERS,forgeCost,forgeItem,UP_MAX,upgradeCost,upgradeItem,downgradeItem,reforgeCost,reforgeItem,enchantCost,enchantItem,lockUnique,shopTable,fusePlan,fuseRoll,dropTable,isEliteFloor,BOSS_LUCK,ELITE_TABLE,
     isBossRoom,bossTypeFor,roomMult,hasteOf,HASTE,roomSpawns,roomType,ROOM_TYPES,TYPE_ORDER,rateRoom,budgetFor,createFight,stepFight,rollRewards,RAID_BOSSES,raidRot,LANCE_T,duelFight,duelStart,duelStep,duelK,MBR_K,pwK,powerK,grLevels,grFor,grWin,grLo,grHi,grEff,grIsBoss,grRoom,grType,grBoss,grStart,grStep,grFight,grRewards,mbKit,mbRoomsHero,mbRoomsRun,WB_LO,WB_HI,WB_MIN,WB_MAX,WB_AW,WB_AH,wbLevels,wbFor,wbType,wbStart,wbFight,wbRewards,grOff,GR_AW,GR_AH,GR_T,GR_ENR,GR_ENR2,GR_HP,duelHero,duelPower,DUEL_K,DUEL_HP,FLOOR_W,FLOOR_H,HERO_X,HERO_Y};
@@ -3339,13 +3339,6 @@ window.EmberNet=(()=>{
   function haptic(k){if(!tg||!at('6.1')||!vibOn())return;try{const H=tg.HapticFeedback;
     if(k==='crit')H.impactOccurred('medium');else if(k==='hit')H.impactOccurred('light');else if(k==='hurt')H.impactOccurred('rigid');
     else if(k==='boss'||k==='legend'||k==='level')H.notificationOccurred('success');else if(k==='lose')H.notificationOccurred('error');else if(k==='tab')H.selectionChanged();}catch(e){}}
-  /* scores: sent after each cleared room, at most one request in flight; the server checks the Telegram signature */
-  let sending=false,queued=null,lastSent=0;
-  async function post(p){sending=true;let again=false;try{const r=await fetch(API+'/score',{method:'POST',headers:{'Content-Type':'application/json','X-Init-Data':tg.initData},body:JSON.stringify(p)});if(r.ok)lastSent=p.room;else if(r.status===422)again=true;}catch(e){}
-    sending=false;if(queued){const q=queued;queued=null;post(q);}
-    /* the record counts only after the server has the save that shows it: try again once the autosave got there */
-    else if(again&&(p.tries||0)<3)setTimeout(()=>{if(p.room>lastSent&&!sending)post(Object.assign({},p,{tries:(p.tries||0)+1}));},9000);}
-  function onProgress(p){if(!tg||p.room<=lastSent)return;if(sending){queued=p;return;}post(p);}
   /* the board on the Path tab */
   const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   /* v195: the board of one class — every class has its own champions */
@@ -3387,7 +3380,7 @@ window.EmberNet=(()=>{
     try{fetch(API+'/ev',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-Init-Data':tg.initData},body:JSON.stringify({ev:b})}).catch(()=>{});}catch(e){}}
   function fightLog(e){if(!tg)return;evq.push(e);if(evq.length>=10)evFlush();else if(!evT)evT=setTimeout(evFlush,30000);}
   document.addEventListener('visibilitychange',()=>{if(document.hidden)evFlush();});
-  return {tg:!!tg,prod:!!tg||!!window.EMBER_PROD,user,nav,haptic,onProgress,renderBoard,fightLog,invalidate(){cache={};cacheAt={};},lbReset(){lbCls='';},lbClass(){return lbCls;},
+  return {tg:!!tg,prod:!!tg||!!window.EMBER_PROD,user,nav,haptic,renderBoard,fightLog,invalidate(){cache={};cacheAt={};},lbReset(){lbCls='';},lbClass(){return lbCls;},
     async lbPage(o){const r=await fetch(API+'/leaderboard/page?'+new URLSearchParams(o),{headers:{'X-Init-Data':tg.initData}});if(!r.ok)throw new Error(r.status);return r.json();}};
 })();
 </script>
@@ -6046,7 +6039,13 @@ function loadSave(){
   const n=newSave();if(TG_UID)n.owner=TG_UID;return n;
 }
 let saveTimer=0;
-function persist(){clearTimeout(saveTimer);saveTimer=setTimeout(()=>{S.savedAt=Date.now();try{const j=JSON.stringify(S);localStorage.setItem(SAVE_KEY,j);if(TG_UID&&SAVE_KEY!==SAVE_KEY_OLD)localStorage.setItem(SAVE_KEY_OLD,j);storageOK=true;}catch(e){storageOK=false;}cloudDirty=true;},120);}
+function writeLocal(s){
+  const j=JSON.stringify(s);localStorage.setItem(SAVE_KEY,j);
+  if(TG_UID&&SAVE_KEY!==SAVE_KEY_OLD)localStorage.setItem(SAVE_KEY_OLD,j);}
+function persistNow(){
+  clearTimeout(saveTimer);saveTimer=0;if(CLOUD.bad||CLOUD.taken)return;
+  S.savedAt=Date.now();try{writeLocal(S);storageOK=true;}catch(e){storageOK=false;}cloudDirty=true;}
+function persist(){clearTimeout(saveTimer);saveTimer=setTimeout(persistNow,120);}
 /* ---- CLOUD SAVE (Telegram only): upload a few seconds after changes; on start take whichever copy has played more ---- */
 let cloudDirty=false,cloudReady=false;
 /* what the settings show: on / off (and why) / taken by another device */
@@ -6054,19 +6053,37 @@ const CLOUD={st:'wait',at:0,taken:false};
 const playScore=s=>s?((s.st&&(s.st.wins+s.st.losses))||0)*1e6+(s.maxCleared||0)*1e3+(s.level||0):-1;
 function cloudOn(){return !!(window.EmberNet&&EmberNet.tg&&EmberNet.saveGet);}
 let syncWarned=false;function syncLost(){if(syncWarned)return;syncWarned=true;toast('Нет связи с сервером: прогресс не сохраняется в облаке. Перезапусти игру',null);}
-function cloudPush(keep){if(!cloudOn()||!cloudReady||!S||CLOUD.taken||CLOUD.bad)return;cloudDirty=false;const p=EmberNet.savePut({save:S,score:playScore(S),ts:S.savedAt||Date.now()},keep);if(p&&p.then)p.then(r=>{if(r&&r.wipe){wipeLocal(r.wipe);return;}if(r&&r.taken){lockOut(r.dev);return;}if(r&&r.bad){badSave(r.bad,r.stuck);return;}if(r&&r.ok)CLOUD.at=Date.now();if(!r&&!keep){cloudDirty=true;syncLost();}});}
-/* before a duel or a ghost fight the server must have this very hero, not the one from the last autosave */
-async function cloudFlush(){if(!cloudOn()||!S)return true;if(CLOUD.bad)return false;if(CLOUD.taken){lockOut();return false;}let r=null;try{r=await EmberNet.savePut({save:S,score:playScore(S),ts:Date.now()});}catch(e){}if(r&&r.wipe){wipeLocal(r.wipe);return false;}if(r&&r.taken){lockOut(r.dev);return false;}if(r&&r.bad){badSave(r.bad,r.stuck);return false;}if(!r){syncLost();return false;}cloudDirty=false;return true;}
+function cloudPush(keep){if(cloudReady&&S)return cloudFlush(keep);}
+async function cloudFlush(keep=false){
+  if(!cloudOn()||!S)return true;
+  if(CLOUD.bad||CLOUD.taken)return false;
+  if(saveTimer)persistNow();
+  // Clear only the snapshot being sent. A change during fetch must stay dirty.
+  cloudDirty=false;let r=null;
+  try{r=await EmberNet.savePut({save:S,score:playScore(S),ts:Date.now()},keep);}catch(e){}
+  if(CLOUD.bad||CLOUD.taken)return false;
+  if(r&&r.wipe){wipeLocal(r.wipe);return false;}
+  if(r&&r.taken){lockOut(r.dev);return false;}
+  if(r&&r.bad){badSave(r.bad,r.stuck);return false;}
+  if(!r){cloudDirty=true;if(!keep)syncLost();return false;}
+  if(!r.ok)return false;
+  CLOUD.at=Date.now();syncWarned=false;
+  try{sessionStorage.removeItem('ember.badback');}catch(e){}
+  return true;}
 setInterval(()=>{if(cloudDirty)cloudPush(false);},6000);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){try{if(fight&&fight.f.done&&!fight.handled){fight.handled=true;finishFight();}}catch(e){}if(cloudDirty)cloudPush(true);}});  // v289: a won fight counts even if the app is closed during the victory pause
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){try{if(fight&&fight.f.done&&!fight.handled){fight.handled=true;finishFight();}}catch(e){}if(saveTimer)persistNow();if(cloudDirty)cloudPush(true);}});  // v289: a won fight counts even if the app is closed during the victory pause
 /* v246: the server refused a save no honest game can make (edited by hand): the hero goes back to the last one the server kept */
-async function badSave(why,stuck){if(badSave.busy)return;badSave.busy=1;cloudDirty=false;
+async function badSave(why,stuck){if(badSave.busy)return;badSave.busy=1;CLOUD.bad=1;cloudDirty=false;clearTimeout(saveTimer);saveTimer=0;
+  if(AUTO.on){AUTO.on=false;AUTO.farm=null;updAuto();}
   /* the server's own copy is just as impossible (or we already went back once this session): stop sending, no reload loop —
      the owners decide in the anti-cheat list */
-  let again=false;try{again=sessionStorage.getItem('ember.badback')==='1';sessionStorage.setItem('ember.badback','1');}catch(e){}
-  if(stuck||again){CLOUD.bad=1;openModal(`<div class="sheet px"><h3>Сохранение не принято</h3><p class="note" style="font-size:14px;text-align:left">Сервер отклоняет прогресс этого героя — его невозможно получить в игре${why?` (${esc(why)})`:''}. Прогресс больше не сохраняется. Если считаешь, что это ошибка, напиши админам.</p><div class="row"><button class="btn ember" data-act="close">Понятно</button></div></div>`);return;}let R=null;try{R=await EmberNet.saveGet();}catch(e){}
-  try{sessionStorage.setItem('ember.bad',String(why||''));if(R&&R.save){const sv=R.save;sv.savedAt=Date.now();localStorage.setItem(SAVE_KEY,JSON.stringify(sv));}
-    else{const n=newSave();n.savedAt=Date.now();localStorage.setItem(SAVE_KEY,JSON.stringify(n));}}catch(e){}
+  let again=false;try{again=sessionStorage.getItem('ember.badback')==='1';}catch(e){}
+  if(stuck||again){CLOUD.bad=1;openModal(`<div class="sheet px"><h3>Сохранение не принято</h3><p class="note" style="font-size:14px;text-align:left">Сервер повторно отклонил прогресс героя${why?` (${esc(why)})`:''}. Прогресс больше не сохраняется. Если считаешь, что это ошибка, напиши админам.</p><div class="row"><button class="btn ember" data-act="close">Понятно</button></div></div>`);return;}let R=null;try{R=await EmberNet.saveGet();}catch(e){}
+  // Both local copies must agree, or loadSave picks the refused one again by score.
+  if(!R){toast('Не удалось загрузить сохранение. Проверь связь и перезапусти игру',null);return;}
+  try{const sv=R.save||newSave();sv.owner=TG_UID;sv.savedAt=Date.now();writeLocal(sv);
+    sessionStorage.setItem('ember.badback','1');sessionStorage.setItem('ember.bad',String(why||''));}
+  catch(e){toast('Не удалось восстановить сохранение на устройстве',null);return;}
   location.reload();}
 /* the owner wiped this hero on the server: start over here too (settings stay), then show why */
 function wipeLocal(gen){if(wipeLocal.busy)return;wipeLocal.busy=1;const had=S&&((S.maxCleared||0)>0||(S.level||1)>1);   // v341: a newcomer of the new season had nothing to lose — no «Прогресс обнулён» for him
@@ -8869,7 +8886,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='447';
+const APP_VER='449';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 let lastErr='',lastErrAt=0;
@@ -9386,26 +9403,26 @@ function enterRoom(room,mode){SC.room=buildRoom(room);BFX.length=0;SC.fx=SC.fx.f
 function pityDiff(room){const F=S.fails;return F&&F.r===room&&F.n>0?Math.max(0.1,1-0.18*F.n):1;}
 /* v432: a tower fight needs the server's permit — the rest is kept on the server, so a phone whose rest was zeroed by hand
    fights nothing that counts. Asked once per fight; «wait N s» puts the real rest back on the button. */
-let fightGoOk=false,fightGoPending=false,fightGoAt=0;
+let fightGoPending=false,fightGoAt=0,fightRequest=0;
 /* v443: «I tap Сражаться and nothing happens» (after the app was folded away right after a room). Whatever holds the button —
    a permit answer that never came, a scene that never ended, a finished fight nobody closed — is let go here, the tap says
    what it waits for, and the game tells the server (log «fight button stuck») so the real cause can be found. */
 let stuckSentAt=0;
 function fightUnstick(src){
   const now=Date.now(),seq=(SC.seq||[]).length,modal=!$('modal').hidden;let why='';
-  if(fightGoPending&&now-fightGoAt>12000){fightGoPending=false;why='pend';}
+  if(fightGoPending&&now-fightGoAt>12000){fightGoPending=false;fightRequest++;why='pend';}
   if(fight&&fight.f&&fight.f.done&&!fight.handled){fight.handled=true;why+=' done';try{finishFight();}catch(e){fight=null;busy=false;}}
   if(!fight&&busy&&!seq&&!modal&&!duel&&!GRS){busy=false;why+=' busy';}
   if(why&&EmberNet.stuck&&now-stuckSentAt>60000){stuckSentAt=now;
     EmberNet.stuck({src,why:why.trim(),seq,modal,cd:Math.round(cdLeft()/1000),hidden:document.hidden,room:S.room,v:APP_VER});}
   return why;}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)setTimeout(()=>fightUnstick('back'),1500);});
-/* v444: a tap on «Сражаться» that led to nothing (no fight, no rest, no window within 3 s) — or a tap on the button's place that
+/* v444: a tap on «Сражаться» that led to nothing (no fight, no rest, no window within 5 s) — or a tap on the button's place that
    something else caught — is told to the server with the game's whole state, so the cause shows in the log («fight button»). */
 let resumedAt=0;document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumedAt=Date.now();});
 function fightState(){const bt=$('btnFight'),r=bt.getBoundingClientRect(),top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
   const desc=el=>el?(el.id?'#'+el.id:el.tagName.toLowerCase()+(el.className&&typeof el.className==='string'?'.'+el.className.split(' ').slice(0,2).join('.'):'')):'none';
-  return {fight:!!fight,done:!!(fight&&fight.f&&fight.f.done),handled:!!(fight&&fight.handled),busy,pend:fightGoPending,ok:fightGoOk,
+  return {fight:!!fight,done:!!(fight&&fight.f&&fight.f.done),handled:!!(fight&&fight.handled),busy,pend:fightGoPending,
     seq:(SC.seq||[]).length,modal:!$('modal').hidden,mtxt:$('modal').hidden?'':($('modal').innerText||'').slice(0,50).replace(/\s+/g,' '),
     cd:Math.round(cdLeft()/1000),btn:(bt.innerText||'').replace(/\s+/g,' ').slice(0,30),dis:!!bt.disabled,top:desc(top),onBtn:!!(top&&bt.contains(top)),
     duel:!!duel,gr:!!GRS,auto:!!AUTO.on,ghost:!!(GHOST&&GHOST.card&&!GHOST.used),cloud:CLOUD.st,taken:!!CLOUD.taken,cls:S.cls||'',room:S.room,
@@ -9413,30 +9430,57 @@ function fightState(){const bt=$('btnFight'),r=bt.getBoundingClientRect(),top=do
 const fbSentAt={};
 function fightReport(kind,extra){const now=Date.now();if(!EmberNet.stuck||now-(fbSentAt[kind]||0)<60000)return;fbSentAt[kind]=now;const o=Object.assign({kind},fightState(),extra||{});window.__fbLast=o;EmberNet.stuck(o);}
 function fightTapWatch(){const t0=Date.now(),was={cd:S.cdEnd,modal:!$('modal').hidden,fight:!!fight};
-  setTimeout(()=>{const nothing=!fight&&!duel&&S.cdEnd===was.cd&&cdLeft()<=0&&$('modal').hidden===!was.modal&&!was.fight;if(nothing&&!was.modal&&modalAt<t0)fightReport('nothing');},3000);}
+  setTimeout(()=>{const nothing=!fight&&!duel&&S.cdEnd===was.cd&&cdLeft()<=0&&$('modal').hidden===!was.modal&&!was.fight;if(nothing&&!fightGoPending&&!was.modal&&modalAt<t0)fightReport('nothing');},5000);}
 document.addEventListener('pointerdown',ev=>{const bt=$('btnFight');if(!bt||bt.contains(ev.target)||document.hidden)return;
   const r=bt.getBoundingClientRect();if(ev.clientX<r.left||ev.clientX>r.right||ev.clientY<r.top||ev.clientY>r.bottom)return;
   if(($('modal')&&!$('modal').hidden)||(ev.target.closest&&ev.target.closest('#modal,.toast,#toast,#title')))return;   // an open window (or one closing) covers everything on purpose
   const t=ev.target;fightReport('covered',{tgt:t?(t.id?'#'+t.id:t.tagName.toLowerCase()+'.'+String(t.className||'').split(' ').slice(0,2).join('.'))+' «'+String(t.innerText||'').slice(0,20).replace(/\s+/g,' ')+'»':''});},true);
-let fbDownAt=0,fbClickAt=0;   // a press on the button that never became a «click» (the browser swallowed it)
-document.addEventListener('pointerdown',ev=>{const bt=$('btnFight');if(!bt||!bt.contains(ev.target))return;const t=fbDownAt=Date.now();
-  setTimeout(()=>{if(fbClickAt<t&&!document.hidden)fightReport('noclick');},1200);},true);
-document.addEventListener('click',ev=>{const bt=$('btnFight');if(bt&&bt.contains(ev.target))fbClickAt=Date.now();},true);
+// Some WebViews lose click on return. Recover only a completed short touch
+// on the fight button. Never synthesize a click to spend a rest skip.
+let fightTouch=null,lateClickUntil=0;
+const fightButton=document.getElementById('btnFight');
+fightButton.addEventListener('pointerdown',ev=>{
+  fightTouch=null;lateClickUntil=0;
+  if(!ev.isPrimary||ev.pointerType!=='touch'||fightButton.disabled||cdLeft()>0||fight||busy||fightGoPending)return;
+  fightTouch={id:ev.pointerId,x:ev.clientX,y:ev.clientY,at:Date.now(),room:S.room};});
+fightButton.addEventListener('pointercancel',()=>{fightTouch=null;});
+document.addEventListener('visibilitychange',()=>{fightTouch=null;});
+fightButton.addEventListener('pointerup',ev=>{
+  const p=fightTouch;
+  if(!p||ev.pointerId!==p.id||Date.now()-p.at>600||Math.hypot(ev.clientX-p.x,ev.clientY-p.y)>12)return;
+  setTimeout(()=>{
+    if(fightTouch!==p)return;fightTouch=null;
+    if(document.hidden||fightButton.disabled||!$('modal').hidden||fight||busy||fightGoPending||cdLeft()>0||S.room!==p.room||
+       !fightButton.contains(document.elementFromPoint(ev.clientX,ev.clientY)))return;
+    lateClickUntil=Date.now()+700;fightButton.click();
+  },350);});
+fightButton.addEventListener('click',ev=>{
+  fightTouch=null;
+  if(ev.isTrusted&&ev.detail>0&&Date.now()<lateClickUntil){ev.preventDefault();ev.stopImmediatePropagation();}
+},true);
+function fightRest(wait){S.cdStart=gNow();S.cdEnd=S.cdStart+wait*1000;persist();updateFightBtn();toast(`Отдых ещё идёт · ${wait} с`,null);}
 function fightGoNeeded(mode){return (mode==='progress'||mode==='farm')&&cloudOn()&&EmberNet.fightGo&&!isAdmin();}
-function startFight(mode,room,xopts){
-  if(fight||busy||(cdLeft()>0&&mode!=='raid'))return;
+function startFight(mode,room,xopts,permitted=false){
+  if(CLOUD.bad||CLOUD.taken||fight||busy||(cdLeft()>0&&mode!=='raid'))return;
   if(!S.cls||clsGone()){classPicker(true);return;}
-  if(fightGoNeeded(mode)&&!fightGoOk){if(fightGoPending)return;fightGoPending=true;fightGoAt=Date.now();
-    /* v447: no answer in 4 s (bad mobile internet, a busy server) — the fight starts anyway. The rest on this phone is over,
-       and the server counts such fights against real time when the next save comes (only a rest-paced number goes through). */
-    const goAnyway=()=>{fightGoPending=false;fightGoOk=true;startFight(mode,room,xopts);};
-    EmberNet.fightGo(mode).then(r=>{
-        if(r&&r.ok){fightGoPending=false;fightGoOk=true;startFight(mode,room,xopts);return;}
-        if(r&&r.wait){fightGoPending=false;S.cdStart=gNow();S.cdEnd=gNow()+r.wait*1000;persist();updateFightBtn();toast(`Отдых ещё идёт · ${r.wait} с`,null);return;}
-        goAnyway();})
-      .catch(goAnyway);
+  if(fightGoNeeded(mode)&&!permitted){
+    if(fightGoPending)return;
+    fightGoPending=true;fightGoAt=Date.now();
+    const id=++fightRequest,hero=S;
+    const finish=r=>{
+      if(id!==fightRequest)return;
+      fightGoPending=false;
+      if(S!==hero||CLOUD.bad||CLOUD.taken||(mode==='progress'&&room!==S.room))return;
+      if(r&&r.ok){startFight(mode,room,xopts,true);return;}
+      if(r&&r.reason==='slow'){autoAt=SC.time+1;toast('Слишком много боёв подряд. Подожди немного',null);return;}
+      if(r&&r.wait){fightRest(r.wait);return;}
+      // Only a lost reply can use the offline allowance. Never override an explicit refusal.
+      if(!r&&!AUTO.on){startFight(mode,room,xopts,true);return;}
+      if(AUTO.on)autoStop('Нет разрешения на бой. Автофарм остановлен');
+      else toast('Сервер не разрешил бой. Перезапусти игру',null);
+    };
+    EmberNet.fightGo(mode).then(finish,e=>finish(e instanceof TypeError||e.message==='timeout'?null:{ok:false}));
     return;}
-  fightGoOk=false;
   SFX.init();
   const begin=()=>{
     const hs=stats(),pf=mode==='progress'&&!xopts&&!curOpts()?pityDiff(room):1,f=L.createFight(hs,room,mode,Math.random,xopts||curOpts()||(pf<1?{pity:pf}:null));
@@ -9483,7 +9527,7 @@ function finishFight(){$('clog').classList.remove('fighting');
     if(mode==='progress'){if(room%10===0&&room>S.maxCleared){const cr=f.boss?3:1;mats().core+=cr;res.cores=(res.cores||0)+cr;}S.maxCleared=Math.max(S.maxCleared,room);S.room=room+1;if(f.boss)S.st.bosses++;if(room%10===0){if(S.shop)S.shop.stale=1;if(S.rare)S.rare.stale=1;}
       S.fails=null;
       fixRecord();
-      if(window.EmberNet){EmberNet.invalidate();EmberNet.onProgress({room:S.maxCleared,level:S.level,cls:(L.CLASSES[S.cls]||{}).ru||S.cls,kills:S.st.kills,bosses:S.st.bosses,wins:S.st.wins,losses:S.st.losses});}}
+      if(window.EmberNet)EmberNet.invalidate();}
   } else {S.st.losses++;if(mode==='progress'&&!f.raid)GHOST=null;if(mode==='progress'&&!f.raid){S.fails=S.fails&&S.fails.r===room?{r:room,n:S.fails.n+1}:{r:room,n:1};res.pity=Math.round((1-pityDiff(room))*100);}}
   if(win)WH.pending=true; // one automatic spin per cleared room — nothing piles up
   if(window.EmberNet)EmberNet.haptic(!win?'lose':res.item&&res.item.rarity===4?'legend':f.boss?'boss':res.ups.length?'level':'hit');
@@ -9703,7 +9747,7 @@ const NFT_ICON=(()=>{const c=document.createElement('canvas');c.width=12;c.heigh
 async function nftRefresh(){if(!starsOnline())return;try{const r=await EmberNet.nftMine();if(r&&r.ok){NFTS=r.items||[];updateBadge();if(tab==='quest')renderQuests();}}catch(e){}}
 async function nftRoll(room){if(!starsOnline())return;let r=null;
   // the server checks the boss against the save: send the fresh one first
-  try{await EmberNet.savePut({save:S,score:playScore(S),ts:S.savedAt||Date.now()});}catch(e){}
+  if(!await cloudFlush())return;
   try{r=await EmberNet.nftBoss(room);}catch(e){}
   if(!r||!r.nft)return;NFTS=[r.nft].concat(NFTS||[]);updateBadge();nftShowDrop(r.nft);}
 function nftShowDrop(nft){const r={nft};
@@ -9742,7 +9786,7 @@ let chanRefreshT=null;function chanWaitWatch(){const q=QST&&QST.quests&&QST.ques
 async function questClaim(id){if(questBusy)return;const q=QST&&QST.quests.find(x=>x.id===id);if(!q||!qDone(q)||q.claimed)return;questBusy=true;renderQuests();let r=null;
   try{if(starsOnline()){
       // the server counts fights from the save: send the fresh one first
-      if(/^d_(win|elite|boss)/.test(id))try{await EmberNet.savePut({save:S,score:playScore(S),ts:S.savedAt||Date.now()});}catch(e){}
+      if(/^d_(win|elite|boss)/.test(id)&&!await cloudFlush()){questBusy=false;renderQuests();return;}
       r=await EmberNet.questClaim(id);}else{S.qloc.claimed[id]=1;if(q.reward.skips){const d=S.devStars||(S.devStars={balance:0,skips:0,classN:0});d.skips+=q.reward.skips;}r={ok:true,reward:q.reward};}}catch(e){r=null;}
   questBusy=false;
   if(!r||!r.ok){toast(r&&r.reason==='claimed'?'Награда уже получена':r&&r.reason==='left'?'Ты отписался от канала — задание начинается заново':r&&r.reason==='not done'?'Сервер ещё не увидел выполнение — попробуй через минуту':'Не получилось забрать награду — попробуй ещё раз',null);questsRefresh();return;}
@@ -11207,9 +11251,6 @@ function heroPower(){try{stats();return L.duelPower(L.duelHero(S));}catch(e){ret
 const fpc=v=>{v=+v||0;return String(Math.round(v*10)/10).replace('.',',');};
 const clsRu=c=>L.CLASSES[c]?L.CLASSES[c].ru:(c||'Герой');
 const clsByRu=r=>Object.keys(L.CLASSES).find(k=>L.CLASSES[k].ru===r)||r;
-/* the server fights the cloud copy: make sure it is the hero as it is this second */
-async function duelFlush(){if(!(window.EmberNet&&EmberNet.tg))return;cloudDirty=false;S.savedAt=Date.now();try{localStorage.setItem(SAVE_KEY,JSON.stringify(S));}catch(e){}
-  try{await EmberNet.savePut({save:S,score:playScore(S),ts:S.savedAt});}catch(e){}}
 const DUEL_ERR={slow:'Слишком часто — подожди немного и попробуй снова.',taken:'Этот вызов уже кто-то принял.',self:'Нельзя драться с самим собой.',expired:'Вызов устарел.',none:'Игрок или вызов не найден.',
   nosave:'У соперника ещё нет сохранения на сервере — пусть зайдёт в игру.',review:'Один из героев сейчас на проверке — дуэль недоступна.',nosave_me:'Твой герой ещё не сохранился на сервере — подожди пару секунд.',engine:'Сервер дуэлей сейчас недоступен.',limit:'На сегодня вызовов хватит — приходи завтра.',
   pending:'Ты уже вызвал этого игрока — ждём ответа.',declined:'От этой дуэли отказались.',cancelled:'Автор отменил этот вызов.',notyou:'Этот вызов адресован другому игроку.'};
@@ -11246,8 +11287,7 @@ function duelSection(){
 }
 async function duelNew(){
   if(duelBusy)return;duelBusy=true;if(tab==='path')renderPath();let r=null;
-  await duelFlush();
-  await cloudFlush();try{r=await EmberNet.duelNew();}catch(e){}
+  if(await cloudFlush())try{r=await EmberNet.duelNew();}catch(e){}
   duelBusy=false;
   if(!r||!r.ok){toast(r&&r.reason==='many'?`Уже ${r.max} вызова ждут соперника`:r&&DUEL_ERR[r.reason]||'Сервер не ответил. Попробуй позже.',null);if(tab==='path')renderPath();return;}
   const text=`⚔️ Вызываю на дуэль! ${clsRu(S.cls)}, ${S.level} ур., сила ${fmtN(heroPower())}. Кто первым примет — с тем и бьёмся.`;
@@ -11276,8 +11316,7 @@ function duelPick(el){
 }
 async function duelGo(tag){
   if(duelBusy)return;duelBusy=true;const b=document.querySelector('[data-act="duel-go"]');if(b){b.disabled=true;b.textContent='Отправляем…';}
-  await duelFlush();let r=null;
-  await cloudFlush();try{r=await EmberNet.duelDirect(tag);}catch(e){}
+  let r=null;if(await cloudFlush())try{r=await EmberNet.duelDirect(tag);}catch(e){}
   duelBusy=false;closeModal();
   if(!r||!r.ok){toast(r&&DUEL_ERR[r.reason]||'Сервер не ответил. Попробуй позже.',UI.lose);return;}
   toast(`Вызов отправлен: ${esc(r.to||'игроку')}. Ждём ответа`,UI.win);SFX.play('buff');duelRefresh();
@@ -11297,8 +11336,7 @@ async function duelInviteModal(id,tries){
 }
 async function duelAccept(id){
   if(duelBusy)return;duelBusy=true;const b=document.querySelector('[data-act="duel-accept"]');if(b){b.disabled=true;b.textContent='Бой идёт…';}
-  await duelFlush();let r=null;
-  await cloudFlush();try{r=await EmberNet.duelAccept(id);}catch(e){}
+  let r=null;if(await cloudFlush())try{r=await EmberNet.duelAccept(id);}catch(e){}
   duelBusy=false;
   if(!r||!r.ok){toast(r&&DUEL_ERR[r.reason]||'Сервер не ответил. Попробуй позже.',UI.lose);closeModal();return;}
   if(r.reward&&r.reward.gold){S.gold+=r.reward.gold;persist();renderActive();}
@@ -11383,9 +11421,9 @@ function ghostOffer(){
 async function ghostGo(){
   const G=GHOST;if(!G||!G.card||G.used)return;G.used=true;
   const b=document.querySelector('[data-act="ghost-go"]');if(b){b.disabled=true;b.textContent='Призрак встаёт…';}
-  await duelFlush();let r=null;
-  await cloudFlush();try{r=await EmberNet.ghostFight(G.card.tag,G.room);}catch(e){}
+  let r=null;if(await cloudFlush())try{r=await EmberNet.ghostFight(G.card.tag,G.room);}catch(e){}
   closeModal();
+  if(r&&r.wait){G.used=false;fightRest(r.wait);return;}
   if(!r||!r.ok){toast(r&&DUEL_ERR[r.reason]||'Призрак рассеялся — бой с монстрами',null);startFight('progress',S.room);return;}
   r.ghost={room:G.room,name:G.card.name};duelScene(r);
 }
@@ -11812,7 +11850,7 @@ function wbSection(){
     ${on?(q+(rows?`<ol class="lb dlist">${rows}</ol>`:`<p class="note">Первый общий босс — ${50} уровня, приходить можно с ${50-lo} уровня героя.</p>`)+(rec?`<b class="dhead">Последние бои</b><ol class="lb dlist">${rec}</ol>`:''))
       :`<p class="note">Общий босс работает, когда игра открыта в Telegram.${tgWhy()}</p>`}
     <p class="note">Боссы: 50, 100, 150… уровни — каждые 50.</p></div>`;}
-async function wbJoin(b){if(wbBusy)return;wbBusy=true;renderActive();let r=null;await duelFlush();await cloudFlush();try{r=await EmberNet.wbJoin(b);}catch(e){}wbBusy=false;
+async function wbJoin(b){if(wbBusy)return;wbBusy=true;renderActive();let r=null;if(await cloudFlush())try{r=await EmberNet.wbJoin(b);}catch(e){}wbBusy=false;
   if(!r||!r.ok){const why={level:'Этот босс тебе не по уровню',today:`Ты недавно победил общего босса — снова можно через ${wbCdTxt(r&&r.cd)}`,review:'Аккаунт на проверке',nosave_me:'Сохранение ещё не дошло до сервера — попробуй через минуту',fighting:'Твой отряд уже в бою'}[r&&r.reason]||'Не вышло встать в очередь';toast(why,null);}
   else{SFX.play('buff');toast(`Ты в очереди: ${r.n}/${r.max}`,null);}
   wbRefresh();}
@@ -11880,7 +11918,7 @@ function grSection(){
     <p class="note">Боссы: 5, 10, 15, 20 уровни, дальше каждые 15 (35, 50, 65…).</p></div>`;
 }
 async function grNew(b){if(grBusy)return;grBusy=true;renderActive();let r=null;
-  await duelFlush();await cloudFlush();try{r=await EmberNet.grNew(b);}catch(e){}
+  if(await cloudFlush())try{r=await EmberNet.grNew(b);}catch(e){}
   grBusy=false;if(!r||!r.ok){toast(r&&GR_ERR[r.reason]||'Сервер не ответил. Попробуй позже.',null);renderActive();return;}
   grRefresh();grLobby(r);}
 /* the invitation reads at a glance: the boss and its level first, then exactly who can join — nobody has to open the link to find out */
@@ -12015,7 +12053,7 @@ function grOffer(){const v=grPending;if(!v)return;
   openModal(`<div class="sheet px px-gold"><div class="rw-title">Группа вышла на босса!</div><div class="grhead"><img src="${raidPortrait(L.grType(v.b))}" alt=""><span>${esc(grBossRu(v.b))} · ${v.b} ур.</span></div>
     <p class="note">Бой уже идёт — подключайся и смотри${v.result.win&&!v.result.test?', награда ждёт в конце':''}.</p>
     <div class="row"><button class="btn" data-act="close">Позже</button><button class="btn ember" data-act="gr-watch" data-id="${esc(v.id)}" data-focus>Подключиться</button></div></div>`);}
-async function grJoin(id){if(grBusy)return;grBusy=true;let r=null;await duelFlush();await cloudFlush();try{r=await EmberNet.grJoin(id);}catch(e){}grBusy=false;
+async function grJoin(id){if(grBusy)return;grBusy=true;let r=null;if(await cloudFlush())try{r=await EmberNet.grJoin(id);}catch(e){}grBusy=false;
   if(!r||!r.ok){toast(r&&GR_ERR[r.reason]?GR_ERR[r.reason]+(r.reason==='level'&&r.b?` (босс ${r.b} ур., ты ${r.lv})`:''):'Сервер не ответил. Попробуй позже.',null);closeModal();return;}
   grRefresh();grLobby(r);}
 async function grBot(id){if(grBusy)return;grBusy=true;let r=null;try{r=await EmberNet.grBot(id);}catch(e){}grBusy=false;
@@ -12023,7 +12061,7 @@ async function grBot(id){if(grBusy)return;grBusy=true;let r=null;try{r=await Emb
 async function grKick(id,uid){let r=null;try{r=await EmberNet.grKick(id,uid);}catch(e){}if(r&&r.ok)grLobby(r);else grOpen(id);}
 async function grLeave(id){try{await EmberNet.grLeave(id);}catch(e){}grOpenId=null;closeModal();grRefresh();}
 async function grStartFight(id){if(grBusy)return;grBusy=true;const b=document.querySelector('[data-act="gr-start"]');if(b){b.disabled=true;b.textContent='Бой идёт…';}
-  await duelFlush();await cloudFlush();let r=null;try{r=await EmberNet.grStart(id);}catch(e){}grBusy=false;
+  let r=null;if(await cloudFlush())try{r=await EmberNet.grStart(id);}catch(e){}grBusy=false;
   if(!r||!r.ok){toast(r&&GR_ERR[r.reason]||'Сервер не ответил. Попробуй позже.',UI.lose);if(r&&r.reason==='dropped')grOpen(id);else if(b){b.disabled=false;b.textContent='В бой!';}return;}
   closeModal();grWatch(r);}
 /* does my hero fit this boss? the level window, a win today, a full group */
@@ -13904,7 +13942,7 @@ function start(data){
   if(window.EMBER_STUDIO){setTimeout(studioOpen,50);}else try{showTitle();}catch(e){showErr('title: '+e.message+' @ '+stackOf(e));}
   document.addEventListener('input',e=>{if(e.target&&e.target.id==='sfxVol'){S.sfxVol=+e.target.value/100;SFX.setVol(S.sfxVol);persist();clearTimeout(SFX.pv);SFX.pv=setTimeout(()=>SFX.play('coin'),120);return;}if(e.target&&e.target.id==='musVol'){S.musicVol=+e.target.value/100;Music.vol=S.musicVol;Music.apply();audioAmbient();persist();musPrefSave();}});
   setTimeout(welcome,800);cloudSync();desktopFit();noticePoll();setInterval(noticePoll,60000);
-  try{if(sessionStorage.getItem('ember.bad')!=null){const why=sessionStorage.getItem('ember.bad');sessionStorage.removeItem('ember.bad');setTimeout(()=>openModal(`<div class="sheet px"><h3>Сохранение не принято</h3><p class="note" style="font-size:14px;text-align:left">Сервер отклонил прогресс, который невозможно получить в игре${why?` (${esc(why)})`:''}. Герой возвращён к последнему сохранению, которое принял сервер.</p><div class="row"><button class="btn ember" data-act="close">Понятно</button></div></div>`),1200);}
+  try{if(sessionStorage.getItem('ember.bad')!=null){const why=sessionStorage.getItem('ember.bad');sessionStorage.removeItem('ember.bad');setTimeout(()=>openModal(`<div class="sheet px"><h3>Сохранение не принято</h3><p class="note" style="font-size:14px;text-align:left">Сервер отклонил последнее сохранение${why?` (${esc(why)})`:''}. Герой возвращён к последнему сохранению, которое принял сервер.</p><div class="row"><button class="btn ember" data-act="close">Понятно</button></div></div>`),1200);}
   if(sessionStorage.getItem('ember.wiped')){sessionStorage.removeItem('ember.wiped');setTimeout(()=>openModal(`<div class="sheet px"><h3>Прогресс обнулён</h3><p class="note" style="font-size:14px;color:var(--text)">Администрация башни сбросила прогресс. Начинаем с первого этажа. Звёзды и пропуски остались на счету.</p><button class="btn ember" data-act="close" data-focus>Понятно</button></div>`),1200);}}catch(e){}
   try{if(sessionStorage.getItem('ember.cloudLoaded')){sessionStorage.removeItem('ember.cloudLoaded');setTimeout(()=>toast('Прогресс загружен из облака',UI.check),900);}}catch(e){}
   raidInvite=!!(window.EmberNet&&EmberNet.raidOpen&&EmberNet.raidOpen());
@@ -13922,7 +13960,7 @@ function start(data){
     const W=mbWorld(ents,[],seed>>>0,'т',{fair:true});mbRun(W,{title:'т',prize:'т',prizes:[mbPz({t:'gold',n:1})],places:1,fair:true});return 'ok';},gc:b=>{try{return grCard(b);}catch(e){return 'ERR '+e.message;}},mbr:(n,lvl)=>{mbCss();mbClose();{const ov=document.createElement('div');ov.id='mbOv';document.body.appendChild(ov);}MBX.st={};const C=['knight','mage','shaman','fairy','pistoleer','candle','executioner','samurai'],builds=[];for(let i=0;i<n;i++){const c=C[i%C.length];builds.push({cls:c,path:'',skills:mbFill(c,'',{}).skills,kit:'steel'});}
     const seed=12345,R=L.mbRoomsRun(builds,seed,lvl),N=n,rowsR=R.order.slice(0,-1).map((v,k)=>[k,v,k===N-2?R.order[N-1]:-1,R.rooms[v],R.T[k]]);
     const ents=builds.map((b,i)=>({i,name:i?'bot'+i:'Я',cls:b.cls,path:b.path,skills:b.skills,kit:b.kit,me:i===0}));let t=-1;
-    mbRoomsView({ents,rows:rowsR,level:lvl,seed,d0:R.d0,fseed:R.fin?R.fin.seed:0,rv:R.rv|0,prize:1,started:true,fab:()=>R.fin?[R.fin.a,R.fin.b]:null,clock:dt=>(t+=dt*(window.__mbWarp||1)),opt:{title:'т',prize:1,prizes:[mbPz({t:'gold',n:1})],places:1,rooms:true}});return {T:R.times,rooms:R.rooms};},fx:()=>({S,L,fight:()=>fight,SC:()=>SC,dbg:()=>({busy,pend:fightGoPending,ok:fightGoOk,cd:Math.round(cdLeft()/1000),seq:(SC.seq||[]).length,modal:!$('modal').hidden,btn:$('btnFight').innerText.replace(/\s+/g,' '),hidden:document.hidden,room:S.room,wins:S.st.wins,fight:!!fight,auto:!!AUTO.on}),fl:(a,b)=>fuseLost(a,b),spr:t=>{let f=SPR[t];for(let i=0;i<4&&f&&!(f instanceof HTMLCanvasElement);i++)f=f[0]||f.c||f.f||null;if(!f||!(f instanceof HTMLCanvasElement))return 'type:'+Object.prototype.toString.call(SPR[t]&&SPR[t][0])+' keys:'+Object.keys((SPR[t]&&SPR[t][0])||{}).join(',');const c=document.createElement('canvas');c.width=f.width;c.height=f.height;c.getContext('2d').drawImage(f,0,0);return c.toDataURL();},enterRoom,persist,fu:(sl,uids,t)=>{fuseSlot=sl;fuseSel=uids;fuseTarget=t;return fuseHtml();}}),dz:()=>({duelScene,mbFill,duelCleanup,grWatch,grCleanup,restMs}),art:()=>({itemIcon,UI,lookPortraitWide,myLook,L}),shareCards:()=>({ch:challengeCard(),du:duelCard()}),disc:()=>{const tid=curLook.tid,P=mStaffPx(tid);let r='';const ks=[...P.keys()].map(k=>k.split(',').map(Number));const x0=Math.min(...ks.map(k=>k[0])),x1=Math.max(...ks.map(k=>k[0])),y0=Math.min(...ks.map(k=>k[1])),y1=Math.max(...ks.map(k=>k[1]));for(let y=y0;y<=y1;y++){for(let x=x0;x<=x1;x++)r+=P.has(x+','+y)?'#':'.';r+='\n';}return JSON.stringify({tid,wk:mWK(),disc:mStaffDisc(tid),head:mStaffHead(tid),x0,y0})+'\n'+r;},seq:(cls,kit,hs)=>hs.map(o=>mbAs(cls,()=>{const c=mk(90,84),g0=g;g=ctx2(c);const fk=Object.assign({hitT:0,kind:L.CLASSES[cls].weapon,style:L.CLASSES[cls].style},o);const ps=poseFor(fk,o.t||0);try{drawRig(44,66,fk.face,ps,{t:o.t||0,look:curLook,front:fk.fv>0,glint:0,rig:mbRig(cls,kit),kind:fk.kind});}finally{g=g0;}return c.toDataURL();},kit)),hs:()=>{if(!fight)return '';const h=fight.f.hero;return JSON.stringify({s:h.state,a:+((h.anim||0)/(h.dur||1)).toFixed(2),fv:h.fv,face:h.face,st:h.style,x:Math.round(h.x),y:Math.round(h.y)});},idle:(cls,kit,front,n,dt)=>{const out=[];for(let i=0;i<n;i++){const t=i*(dt||0.05);out.push(mbAs(cls,()=>renderRigImg(front,90,70,mbRig(cls,kit),cls,t),kit).toDataURL());}return out;},mbAtk:(cls,kit)=>{for(const k in MBF)delete MBF[k];const F=mbFrames(cls,kit);return [1,-1].map(fv=>F.atk[fv].concat(F.idle[fv]).map(fr=>fr.c.toDataURL()));},cards:{grCard,duelCard,winnerCard,challengeCard},lookWide:lk=>lookPortraitWide(lk).toDataURL(),grRefresh:()=>grRefresh(),setSeason:v=>{SEASON=v;},setPathView:v=>setPathView(v),starsCall:(k,a)=>starsCall(k,a),setGRM:v=>{GRM=v;grBarUpd();},setSTARS:v=>{STARS=v;},grWatch:v=>grWatch(v),grSection:()=>grSection(),get GRS(){return GRS;},persist:()=>persist(),nftTest:items=>{NFTS=items;nftModal();},nftDrop:n=>nftShowDrop(n),SC,get S(){return S;},get AUTO(){return AUTO;},autoAfter:r=>autoAfter(r),get STARS(){return STARS;},updateFightBtn,setPick:v=>{pickSel=v;},get fight(){return fight;},closeModal,setTab,startFight,testRoom:r=>!!buildRoom(r),enterRoom:r=>enterRoom(r,'progress'),testArt:(lk)=>{const a=sideArt(lk);lookPortrait(lk);return !!a;},modalOpen:()=>!$('modal').hidden,vsTest:(a,b)=>openModal('<div class="sheet px px-gold"><div class="rw-title">VS</div>'+dvsPair(a,b)+'</div>')};
+    mbRoomsView({ents,rows:rowsR,level:lvl,seed,d0:R.d0,fseed:R.fin?R.fin.seed:0,rv:R.rv|0,prize:1,started:true,fab:()=>R.fin?[R.fin.a,R.fin.b]:null,clock:dt=>(t+=dt*(window.__mbWarp||1)),opt:{title:'т',prize:1,prizes:[mbPz({t:'gold',n:1})],places:1,rooms:true}});return {T:R.times,rooms:R.rooms};},fx:()=>({S,L,fight:()=>fight,SC:()=>SC,dbg:()=>({busy,pend:fightGoPending,cd:Math.round(cdLeft()/1000),seq:(SC.seq||[]).length,modal:!$('modal').hidden,btn:$('btnFight').innerText.replace(/\s+/g,' '),hidden:document.hidden,room:S.room,wins:S.st.wins,fight:!!fight,auto:!!AUTO.on}),fl:(a,b)=>fuseLost(a,b),spr:t=>{let f=SPR[t];for(let i=0;i<4&&f&&!(f instanceof HTMLCanvasElement);i++)f=f[0]||f.c||f.f||null;if(!f||!(f instanceof HTMLCanvasElement))return 'type:'+Object.prototype.toString.call(SPR[t]&&SPR[t][0])+' keys:'+Object.keys((SPR[t]&&SPR[t][0])||{}).join(',');const c=document.createElement('canvas');c.width=f.width;c.height=f.height;c.getContext('2d').drawImage(f,0,0);return c.toDataURL();},enterRoom,persist,fu:(sl,uids,t)=>{fuseSlot=sl;fuseSel=uids;fuseTarget=t;return fuseHtml();}}),dz:()=>({duelScene,mbFill,duelCleanup,grWatch,grCleanup,restMs}),art:()=>({itemIcon,UI,lookPortraitWide,myLook,L}),shareCards:()=>({ch:challengeCard(),du:duelCard()}),disc:()=>{const tid=curLook.tid,P=mStaffPx(tid);let r='';const ks=[...P.keys()].map(k=>k.split(',').map(Number));const x0=Math.min(...ks.map(k=>k[0])),x1=Math.max(...ks.map(k=>k[0])),y0=Math.min(...ks.map(k=>k[1])),y1=Math.max(...ks.map(k=>k[1]));for(let y=y0;y<=y1;y++){for(let x=x0;x<=x1;x++)r+=P.has(x+','+y)?'#':'.';r+='\n';}return JSON.stringify({tid,wk:mWK(),disc:mStaffDisc(tid),head:mStaffHead(tid),x0,y0})+'\n'+r;},seq:(cls,kit,hs)=>hs.map(o=>mbAs(cls,()=>{const c=mk(90,84),g0=g;g=ctx2(c);const fk=Object.assign({hitT:0,kind:L.CLASSES[cls].weapon,style:L.CLASSES[cls].style},o);const ps=poseFor(fk,o.t||0);try{drawRig(44,66,fk.face,ps,{t:o.t||0,look:curLook,front:fk.fv>0,glint:0,rig:mbRig(cls,kit),kind:fk.kind});}finally{g=g0;}return c.toDataURL();},kit)),hs:()=>{if(!fight)return '';const h=fight.f.hero;return JSON.stringify({s:h.state,a:+((h.anim||0)/(h.dur||1)).toFixed(2),fv:h.fv,face:h.face,st:h.style,x:Math.round(h.x),y:Math.round(h.y)});},idle:(cls,kit,front,n,dt)=>{const out=[];for(let i=0;i<n;i++){const t=i*(dt||0.05);out.push(mbAs(cls,()=>renderRigImg(front,90,70,mbRig(cls,kit),cls,t),kit).toDataURL());}return out;},mbAtk:(cls,kit)=>{for(const k in MBF)delete MBF[k];const F=mbFrames(cls,kit);return [1,-1].map(fv=>F.atk[fv].concat(F.idle[fv]).map(fr=>fr.c.toDataURL()));},cards:{grCard,duelCard,winnerCard,challengeCard},lookWide:lk=>lookPortraitWide(lk).toDataURL(),grRefresh:()=>grRefresh(),setSeason:v=>{SEASON=v;},setPathView:v=>setPathView(v),starsCall:(k,a)=>starsCall(k,a),setGRM:v=>{GRM=v;grBarUpd();},setSTARS:v=>{STARS=v;},grWatch:v=>grWatch(v),grSection:()=>grSection(),get GRS(){return GRS;},persist:()=>persist(),nftTest:items=>{NFTS=items;nftModal();},nftDrop:n=>nftShowDrop(n),SC,get S(){return S;},get AUTO(){return AUTO;},autoAfter:r=>autoAfter(r),get STARS(){return STARS;},updateFightBtn,setPick:v=>{pickSel=v;},get fight(){return fight;},closeModal,setTab,startFight,testRoom:r=>!!buildRoom(r),enterRoom:r=>enterRoom(r,'progress'),testArt:(lk)=>{const a=sideArt(lk);lookPortrait(lk);return !!a;},modalOpen:()=>!$('modal').hidden,vsTest:(a,b)=>openModal('<div class="sheet px px-gold"><div class="rw-title">VS</div>'+dvsPair(a,b)+'</div>')};
   const hot=window.claude&&window.claude.hot;if(hot&&hot.snapshot)hot.snapshot(()=>({save:S}));
 }
 const hot=window.claude&&window.claude.hot;
