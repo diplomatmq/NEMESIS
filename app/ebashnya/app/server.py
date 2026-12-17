@@ -2575,10 +2575,14 @@ def _eco_check(uid, old, new):
         _kv_set(f"eco:{uid}", json.dumps(st))
         db.execute("DELETE FROM kv WHERE k=?", (f"wlv:{uid}",))
     strict = fights == 0          # v431: with no fight in between only the server's payouts and the hour's slack explain a gain
+    # v447: a brand-new hero (level ≤ 20, floor ≤ 40) is not refused for EXPERIENCE: there the first rooms have no rest, and
+    # a few quick fights and the starter rewards land between two saves in ways the budget doesn't foresee («опыта +426
+    # (ур. 1 → 5)» refused a newcomer). Gold, dust and cores are still checked; the floors are held by the pace check.
+    newbie = as_int(new.get("level"), 1, 10**6) <= 20 and as_int(new.get("maxCleared"), 0, 10**7) <= 40
     if (gd > ECO_HARD_X * allow_d or (strict and gd > allow_d * 1.2)) and gd > 50:
         keep(False)
         return f"пыли +{int(gd)}, запас {int(allow_d)}", None
-    if (gx > ECO_HARD_X * allow_x or (strict and gx > allow_x * 1.2)) and gx > 100 and not lvl_down:
+    if (gx > ECO_HARD_X * allow_x or (strict and gx > allow_x * 1.2)) and gx > 100 and not lvl_down and not newbie:
         keep(False)
         return f"опыта +{int(gx)} (ур. {old.get('level')} → {new.get('level')}), запас {int(allow_x)}", None
     msg = None
@@ -2706,37 +2710,126 @@ def _paid_bypass(uid, old, new):
 # previous one (+3). A phone whose rest was zeroed by hand (F12) gets «wait N s» and its fights are not counted.
 FTK_GRACE_H = 48         # players who have never asked a permit keep the old time pace for this long after the update
 
+# v447: the permits live in MEMORY, and «/api/fight/go» takes no database lock at all. Before, it waited for db_lock behind
+# every other player's save (the v429-v432 checks made a save hold the lock much longer): with many players on, the answer
+# came after seconds or never — and the «Сражаться» button did nothing (log «fight button nothing … pend:true»). Now the
+# permit is answered from memory at once; a writer thread stores the changed ones in kv «ftk:<uid>» every few seconds, and
+# at start everything is read back. The hero's floor and clan rest perk the permit needs are kept in memory too (taken at
+# every accepted save).
+_FTK = {}                # uid -> {"n": permits given, "u": rest over at (server time), "c": wheel/clock credit}
+_FTK_DIRTY = set()
+_FLOOR = {}              # uid -> the record floor (maxCleared) last seen
+_PERK_REST = {}          # uid -> the clan's rest perk in %, last seen
+_PERK_T = {}             # uid -> when it was looked up
+_ftk_mem = threading.Lock()
+_REST_CFG = {"s": None, "prev": None, "t": 0.0}   # rest setting and the one before it (refreshed by the writer thread)
+_FTK_T0 = [0.0]
+
 def _ftk(uid):
+    with _ftk_mem:
+        v = _FTK.get(uid)
+        return dict(v) if v else None
+
+def _ftk_put(uid, v):
+    with _ftk_mem:
+        _FTK[uid] = dict(v)
+        _FTK_DIRTY.add(uid)
+
+def _ftk_load():
+    """At start: every stored permit record, the record floors and the rest setting into memory."""
+    with db_lock:
+        for k, v in db.execute("SELECT k, v FROM kv WHERE k LIKE 'ftk:%'").fetchall():
+            try:
+                uid = int(k[4:])
+                d = json.loads(v)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(d, dict):
+                _FTK[uid] = d
+        for uid, room in db.execute("SELECT id, room FROM players").fetchall():
+            _FLOOR[int(uid)] = as_int(room, 0, 10**7)
+        try:
+            _FTK_T0[0] = float(_kv_get("ftk:t0", "0") or 0)
+        except ValueError:
+            _FTK_T0[0] = 0.0
+        if not _FTK_T0[0]:
+            _FTK_T0[0] = time.time()
+            _kv_set("ftk:t0", str(_FTK_T0[0]))
+        _rest_cfg_refresh()
+        db.commit()
+    log.info("permits in memory: %d heroes, %d floors", len(_FTK), len(_FLOOR))
+
+def _rest_cfg_refresh():
+    """Caller holds db_lock."""
+    _REST_CFG["s"] = rest_seconds()
     try:
-        v = json.loads(_kv_get(f"ftk:{uid}", "null") or "null")
+        _REST_CFG["prev"] = json.loads(_kv_get("rest_prev", "null") or "null")
     except ValueError:
-        v = None
-    return v if isinstance(v, dict) else None
+        _REST_CFG["prev"] = None
+    _REST_CFG["t"] = time.time()
+
+def _rest_floor_mem(fl):
+    """_rest_floor_s from memory (no database)."""
+    cfg = _REST_CFG["s"] if _REST_CFG["s"] is not None else REST_DEFAULT
+    prev = _REST_CFG["prev"]
+    if isinstance(prev, dict) and time.time() - prev.get("t", 0) < 86400:
+        try:
+            cfg = min(cfg, int(prev.get("s", cfg)))
+        except (TypeError, ValueError):
+            pass
+    return cfg * max(0.0, min(1.0, (max(1, fl) - 1) / 99))
+
+def _ftk_seen(uid, max_cleared=None, perk_rest=None):
+    """An accepted save (caller holds db_lock): what the permit needs about the hero."""
+    if max_cleared is not None:
+        _FLOOR[uid] = max(as_int(max_cleared, 0, 10**7), 0)
+    if perk_rest is not None:
+        _PERK_REST[uid] = perk_rest
+
+def _ftk_writer():
+    while True:
+        time.sleep(3)
+        with _ftk_mem:
+            dirty = list(_FTK_DIRTY)
+            _FTK_DIRTY.clear()
+            rows = [(u, json.dumps(_FTK[u])) for u in dirty if u in _FTK]
+        try:
+            with db_lock:
+                for u, v in rows:
+                    _kv_set(f"ftk:{u}", v)
+                if time.time() - _REST_CFG["t"] > 30:
+                    _rest_cfg_refresh()
+                db.commit()
+        except Exception as e:                       # never let the writer die: try those again next time
+            log.error("permit writer: %s", e)
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            with _ftk_mem:
+                _FTK_DIRTY.update(u for u, _ in rows)
 
 def fight_go(user, body):
     uid, now = user["id"], time.time()
     if not rate_ok(uid, "fightgo"):
         return 200, {"ok": False, "wait": 1}
-    with db_lock:
-        v = _ftk(uid) or {"n": 0, "u": 0, "c": 1.0}
-        if not _kv_get("ftk:t0", ""):
-            _kv_set("ftk:t0", str(now))
-        sv = _save_of(uid) or {}
-        fl = as_int(sv.get("maxCleared"), 0, 10**7) + 1
-        rest = _rest_floor_s(fl) * (1 - (clan_perk_of(uid).get("rest", 0) or 0) / 100) * 0.9
+    # v447: memory only — no db_lock (see _FTK)
+    fl = _FLOOR.get(uid, 0) + 1
+    perk = _PERK_REST.get(uid, 35)          # not seen yet: the largest clan perk, so the server is never stricter than the game
+    rest = _rest_floor_mem(fl) * (1 - perk / 100) * 0.9
+    with _ftk_mem:
+        v = dict(_FTK.get(uid) or {"n": 0, "u": 0, "c": 1.0})
         left = (v.get("u") or 0) - now
         if left > 1.5 and uid not in ADMIN_IDS:
             if (v.get("c") or 0) >= 1:
                 v["c"] = round(v["c"] - 1, 3)          # the wheel's «Сброс отдыха», or a clock a little off
             else:
-                _kv_set(f"ftk:{uid}", json.dumps(v))
-                db.commit()
                 return 200, {"ok": False, "wait": int(left + 0.999)}
         v["n"] = int(v.get("n") or 0) + 1
         v["u"] = now + rest
         v["c"] = round(min(3.0, (v.get("c") or 0) + 0.03), 3)
-        _kv_set(f"ftk:{uid}", json.dumps(v))
-        db.commit()
+        _FTK[uid] = v
+        _FTK_DIRTY.add(uid)
     return 200, {"ok": True}
 
 # ---- v439 the fortune wheel is spun by the SERVER. Before, the phone rolled it and the server could only guess (credits): a
@@ -2776,8 +2869,7 @@ def wheel_spin(user, body):
             if x <= 0:
                 break
         pid = WHEEL_SRV[k][0]
-        sv = _save_of(uid) or {}
-        room = max(1, as_int(sv.get("maxCleared"), 0, 10**7) + 1)      # the save may be a fight behind: the floor just won
+        room = max(1, _FLOOR.get(uid, 0) + 1)      # v447: from memory (the last accepted save; it may be a fight behind)
         out = {"ok": True, "k": k, "id": pid}
         if pid in ("gold", "gold3"):
             g = round((20 + room * 6) * (3 if pid == "gold3" else 1))
@@ -2790,8 +2882,11 @@ def wheel_spin(user, body):
         elif pid in ("item", "legend"):
             _ecr_add(uid, i=1)
         elif pid == "reset":
-            v["u"] = 0
-            _kv_set(f"ftk:{uid}", json.dumps(v))
+            with _ftk_mem:
+                cur_v = dict(_FTK.get(uid) or v)
+                cur_v["u"] = 0
+                _FTK[uid] = cur_v
+                _FTK_DIRTY.add(uid)
         elif pid == "level":
             try:
                 e = json.loads(_kv_get(f"eco:{uid}", "null") or "null")
@@ -2808,10 +2903,13 @@ def wheel_spin(user, body):
 
 def _ftk_skip(uid):
     """Caller holds db_lock. A rest skip was spent: the next permit may come at once."""
-    v = _ftk(uid) or {"n": 0, "u": 0, "c": 1.0}
-    v["u"] = 0
-    _kv_set(f"ftk:{uid}", json.dumps(v))
+    with _ftk_mem:
+        v = dict(_FTK.get(uid) or {"n": 0, "u": 0, "c": 1.0})
+        v["u"] = 0
+        _FTK[uid] = v
+        _FTK_DIRTY.add(uid)
 
+PACE_UB_MAX = 6.0        # v447: fights without a permit (the server's answer was lost) that real time can cover at most
 PACE_CAP_H = 0.25        # v431: at most 15 min of rest-paced fights saved up — with the app closed nobody fights, and autofarm's
                          # catch-up spends a rest skip per fight (counted apart, star_ledger «skip-used»)
 
@@ -2852,18 +2950,29 @@ def _pace_check(uid, old, new, old_ts):
     # v432: fights against the permits the server gave since the previous save (the time pace stays as a second fence)
     fk = _ftk(uid)
     k0 = prev.get("k") if isinstance(prev, dict) and isinstance(prev.get("k"), (int, float)) else None
+    # v447: a fight the game started without a permit because the server did not answer in time (bad mobile internet,
+    # a busy server) is let through when it fits the rest: a bank «ub» grows one fight per rest of real time (at most
+    # PACE_UB_MAX) and each such fight spends one. So a lost answer no longer stops an honest player, and blocking the
+    # permit request (F12) still cannot make the fights come faster than the rest.
+    ub_cap = max(PACE_UB_MAX, cap)             # an offline stretch can hold as many rest-paced fights as the time pace allows
+    ub0 = prev.get("ub") if isinstance(prev, dict) and isinstance(prev.get("ub"), (int, float)) else 3.0
+    ub = min(ub_cap, float(ub0) + dt / rest * PACE_X)
+    permits = None
     if fk is not None and k0 is not None:      # (the first look with permits only sets the starting count)
-        permits = int(fk.get("n") or 0) - int(k0)
-        if fights > permits + 3:
-            _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(min(cap, allow), 2), "k": int(fk.get("n") or 0) - max(0, permits)}))
-            return f"боёв +{fights} без разрешения сервера (разрешений {max(0, permits)})"
-    elif uid not in ADMIN_IDS:
-        try:
-            t0f = float(_kv_get("ftk:t0", "0") or 0)
-        except ValueError:
-            t0f = 0
-        if t0f and now - t0f > FTK_GRACE_H * 3600 and fights > 3:
-            return f"боёв +{fights} без разрешений сервера"
+        permits = max(0, int(fk.get("n") or 0) - int(k0))
+    elif uid not in ADMIN_IDS and fk is None and _FTK_T0[0] and now - _FTK_T0[0] > FTK_GRACE_H * 3600:
+        permits = 0                            # a game that never asks (an old version still open on a phone)
+    # v447: a brand-new hero (level ≤ 20, floor ≤ 40) is not held to permits: while the game is still connecting to the
+    # server it fights without asking, and the first floors have almost no rest («боёв +10 без разрешения (разрешений 0)»
+    # refused a newcomer). The time pace below still holds him.
+    newbie = as_int(new.get("level"), 1, 10**6) <= 20 and as_int(new.get("maxCleared"), 0, 10**7) <= 40
+    if permits is not None and uid not in ADMIN_IDS and not newbie:
+        extra = fights - permits
+        if extra > ub:
+            _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(min(cap, allow), 2),
+                                                "k": (int(fk.get("n") or 0) - permits) if fk is not None else None, "ub": round(ub, 2)}))
+            return f"боёв +{fights} без разрешения сервера (разрешений {permits}, по времени можно ещё {int(ub)})"
+        ub -= max(0, extra)
     kk = int(fk.get("n") or 0) if fk is not None else None
     def span():
         return ("за " + _ac_dur(dt)) if dt >= 1 else "мгновенно"
@@ -2876,11 +2985,11 @@ def _pace_check(uid, old, new, old_ts):
         why = f"уровней +{levels} {span()}"
     if why:
         # a refused save spends nothing, but the time keeps counting from here
-        _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(min(cap, allow), 2)}))
+        _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(min(cap, allow), 2), "ub": round(min(PACE_UB_MAX, float(ub0) + dt / rest), 2)}))
         return why
     spent = max(fights, floors, 0)
-    _UNSPENT.setdefault(uid, {})[f"pace:{uid}"] = json.dumps({"t": now, "b": round(min(cap, allow), 2), "k": k0})
-    _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(max(0.0, min(cap, allow) - spent), 2), "k": kk}))
+    _UNSPENT.setdefault(uid, {})[f"pace:{uid}"] = json.dumps({"t": now, "b": round(min(cap, allow), 2), "k": k0, "ub": round(float(ub0), 2)})
+    _kv_set(f"pace:{uid}", json.dumps({"t": now, "b": round(max(0.0, min(cap, allow) - spent), 2), "k": kk, "ub": round(max(0.0, ub), 2)}))
     return None
 
 _eco_soft = {}        # uid -> why the server refused his save; the anti-cheat check puts it on the list
@@ -3140,6 +3249,12 @@ def save_put(user, body):
                     st["wins"], st["kills"], st["bosses"] = mw, mk, mb
                     raw = json.dumps(data, ensure_ascii=False)
         db.execute("INSERT OR REPLACE INTO saves(uid, data, score, ts) VALUES(?,?,?,?)", (user["id"], raw, score, ts))
+        # v447: what the fight permit needs (it reads memory only): the record floor and, every 10 min, the clan rest perk
+        _pk = None
+        if time.time() - _PERK_T.get(user["id"], 0) > 600:
+            _PERK_T[user["id"]] = time.time()
+            _pk = clan_perk_of(user["id"]).get("rest", 0) or 0
+        _ftk_seen(user["id"], data.get("maxCleared"), _pk)
         # v222: the top shows the class the hero plays now — a class change without a new record used to leave the old one there
         nc = str(data.get("cls") or "")
         if nc in CLS_RU:
@@ -7050,9 +7165,13 @@ def _nft_give(uid, room, why, pick=None):
     """Caller holds db_lock. Records one NFT and returns it."""
     name, link = pick or _nft_split(random.choice(nft_pool()))
     now = time.time()
-    cur = db.execute("INSERT INTO nft_drops(uid, name, room, ts, link) VALUES(?,?,?,?,?)", (uid, name, room, now, link))
+    # v446: the number is set here, not left to the database — on the live PostgreSQL the old nft_drops table has no counter
+    # for «id» (every prize failed with «null value in column id»), and lastrowid is not given there either. The caller
+    # holds db_lock, so two prizes cannot take the same number.
+    ids = [x[0] for x in db.execute("SELECT id FROM nft_drops").fetchall()]   # a few rows; whatever type the old column has
+    nid = max([int(float(x)) for x in ids if str(x or "").replace(".", "", 1).isdigit()] or [0]) + 1
+    db.execute("INSERT INTO nft_drops(id, uid, name, room, ts, link) VALUES(?,?,?,?,?,?)", (nid, uid, name, room, now, link))
     db.commit()
-    nid = cur.lastrowid
     who = _who(uid)
     threading.Thread(target=_admins_tell, args=(f"🎉 Выпало NFT «{html_esc(name)}» (#{nid})" + (f"\n{html_esc(link)}" if link else "") + f"\nИгрок: {who}\n{why}",), daemon=True).start()
     log.info("nft #%s %r to %s (%s)", nid, name, uid, why)
@@ -10185,6 +10304,11 @@ def housekeeping_loop():
             log.warning("housekeeping: %s", e)
         tx_end()     # v392: close the round's reads before the long sleep
         time.sleep(6 * 3600)
+
+
+# v447: fight permits into memory and their writer (see _FTK) — here, once everything they use is defined
+_ftk_load()
+threading.Thread(target=_ftk_writer, daemon=True, name="ftk-writer").start()
 
 if __name__ == "__main__":
     if not BOT_TOKEN:

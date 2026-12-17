@@ -3488,7 +3488,7 @@ window.EmberFS=(()=>{const W=window.Telegram&&window.Telegram.WebApp,tg=W&&W.ini
   /* v216: a skip carries a one-time key, so a retry after a lost answer is never charged twice; no answer in 15 s counts as none */
   N.stuck=o=>{if(!tg)return;try{fetch(API+'/ev',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-Init-Data':tg.initData},body:JSON.stringify({ev:[],stuck:o})}).catch(()=>{});}catch(e){}};   // v443
   N.wheelSpin=()=>Promise.race([call('/wheel/spin',{}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),8000))]);   // v439
-  N.fightGo=m=>Promise.race([call('/fight/go',{mode:m}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),8000))]);   // v432
+  N.fightGo=m=>Promise.race([call('/fight/go',{mode:m}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),4000))]);   // v432 (v447: 4 s, then the fight goes on without it)
   N.starsSkip=k=>Promise.race([call('/stars/skip',{x:1,n:k||''}),new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),15000))]);
   /* a prepared message carries the card and the "Войти в башню" button; plain share link is the fallback */
   /* v406: the card always goes out pretty: shareMessage (Telegram 8.0+); where it is missing (desktop apps) the same card through
@@ -8869,7 +8869,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='445';
+const APP_VER='447';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 let lastErr='',lastErrAt=0;
@@ -9427,12 +9427,15 @@ function startFight(mode,room,xopts){
   if(fight||busy||(cdLeft()>0&&mode!=='raid'))return;
   if(!S.cls||clsGone()){classPicker(true);return;}
   if(fightGoNeeded(mode)&&!fightGoOk){if(fightGoPending)return;fightGoPending=true;fightGoAt=Date.now();
-    const ask=(tries)=>EmberNet.fightGo(mode).then(r=>{fightGoPending=false;
-        if(r&&r.ok){fightGoOk=true;startFight(mode,room,xopts);return;}
-        if(r&&r.wait){S.cdStart=gNow();S.cdEnd=gNow()+r.wait*1000;persist();updateFightBtn();toast(`Отдых ещё идёт · ${r.wait} с`,null);return;}
-        toast('Нет связи с сервером — бой не начат',null);})
-      .catch(()=>{if(tries<2){setTimeout(()=>ask(tries+1),1200);return;}fightGoPending=false;toast('Нет связи с сервером — бой не начат',null);});
-    ask(0);return;}
+    /* v447: no answer in 4 s (bad mobile internet, a busy server) — the fight starts anyway. The rest on this phone is over,
+       and the server counts such fights against real time when the next save comes (only a rest-paced number goes through). */
+    const goAnyway=()=>{fightGoPending=false;fightGoOk=true;startFight(mode,room,xopts);};
+    EmberNet.fightGo(mode).then(r=>{
+        if(r&&r.ok){fightGoPending=false;fightGoOk=true;startFight(mode,room,xopts);return;}
+        if(r&&r.wait){fightGoPending=false;S.cdStart=gNow();S.cdEnd=gNow()+r.wait*1000;persist();updateFightBtn();toast(`Отдых ещё идёт · ${r.wait} с`,null);return;}
+        goAnyway();})
+      .catch(goAnyway);
+    return;}
   fightGoOk=false;
   SFX.init();
   const begin=()=>{
