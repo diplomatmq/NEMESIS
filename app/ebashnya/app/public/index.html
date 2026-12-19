@@ -8905,7 +8905,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='453';
+const APP_VER='454';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 let lastErr='',lastErrAt=0;
@@ -10614,7 +10614,7 @@ function dismantleItem(uid){const i=S.inv.findIndex(x=>x.uid===uid);if(i<0)retur
 /* v357: the shop as drawn in the design (Figma, 10.12): the merchant's banner with a «talk» button on top, the tabs, the shelf,
    «обновить», and a light card of the chosen ware with «Купить» / «Отложить» right under it. The talk is the old MTALK dialog.
    SHOP_BAN is cut from the designer's screen until the artist's own file comes (v360: without the design's frame and its baked-in button). */
-const SHOP_BAN=__EA[1665];
+const SHOP_BAN='233332.png';   // v454: the owner's own stall picture (233332.png in public/) instead of the design cut
 const TALK_ICO='<svg width="24" height="22" viewBox="0 0 12 11" aria-hidden="true" shape-rendering="crispEdges"><rect x="1" y="0" width="10" height="1" fill="#f4c95d"/><rect x="0" y="1" width="12" height="6" fill="#f4c95d"/><rect x="1" y="7" width="10" height="1" fill="#f4c95d"/><rect x="2" y="8" width="2" height="1" fill="#f4c95d"/><rect x="2" y="9" width="1" height="1" fill="#f4c95d"/><rect x="2" y="3" width="2" height="2" fill="#1b1626"/><rect x="5" y="3" width="2" height="2" fill="#1b1626"/><rect x="8" y="3" width="2" height="2" fill="#1b1626"/></svg>';
 function shopBanner(){return `<div class="sban"><img src="${SHOP_BAN}" alt="Морроу за прилавком"><button class="sban-talk" data-act="s-talk" aria-label="Поговорить с Морроу">${TALK_ICO}</button>${shopTalk?`<p class="sban-say" id="sbSay"></p>`:''}</div>`;}
 function renderShop(){
