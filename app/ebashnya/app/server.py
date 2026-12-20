@@ -10083,6 +10083,22 @@ def handle_update(upd):
     /api/tg-update endpoint when the TypeScript bot polls and relays the updates
     this bot owns (/boss, inline duels, admin/support commands, my_chat_member,
     Stars top-ups)."""
+    if upd.get("_start_count"):
+        # v455: the TypeScript bot answers a private «/start <метка>» itself and only hands us a copy to count the link
+        # (an ad tag, or a friend's/partner's/duel link that opened the bot chat). No reply from here — that would be a second greeting.
+        msg = upd.get("message") or {}
+        fr, text = msg.get("from"), (msg.get("text") or "")
+        if not fr or msg.get("chat", {}).get("type") != "private" or not text.startswith("/start"):
+            return
+        pay = (text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else "")[:64]
+        if not pay:
+            return
+        was_new = ensure_player(fr)
+        if pay.startswith(("ref_", "duel_", "p_")):
+            hello(fr, {"start_param": pay}, was_new, {})
+        else:
+            ad_hit(fr["id"], pay, was_new)
+        return
     if upd.get("pre_checkout_query"):
         try:
             stars_precheckout(upd["pre_checkout_query"])

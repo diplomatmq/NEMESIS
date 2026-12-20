@@ -131,6 +131,13 @@ bot.use(async (ctx, next) => {
     void forwardUpdateToPython(ctx.update);
     return;
   }
+  // A private «/start <метка>» (an ad link t.me/<bot>?start=<tag>, or a friend's/partner's link that opened the bot chat)
+  // is still answered here, but the mini app has to count it: it gets a copy marked _start_count and does not reply.
+  const msg: any = (ctx.update as any).message;
+  const startText: string = (msg && msg.chat?.type === 'private' && typeof msg.text === 'string') ? msg.text : '';
+  if (/^\/start(@\w+)?\s+\S/.test(startText)) {
+    void forwardUpdateToPython({ ...ctx.update, _start_count: true });
+  }
   return next();
 });
 

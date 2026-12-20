@@ -185,6 +185,10 @@ class PostgreSQLAdapter:
                     'app_quest_claims': ['uid', 'qid', 'period'],
                     'app_duel_paid': ['uid', 'day'],
                     'app_ghost_offers': ['uid', 'gid'],
+                    # v455: the ad tables are created by server.py without the app_ prefix; their key is (tag, uid) —
+                    # «ON CONFLICT (tag)» made PostgreSQL refuse every visit, so no ad link was ever counted
+                    'ad_hits': ['tag', 'uid'],
+                    'app_ad_hits': ['tag', 'uid'],
                 }
                 
                 # Check if this table has a composite key

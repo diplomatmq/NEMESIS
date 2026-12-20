@@ -1,0 +1,60 @@
+diff --git a/app/ebashnya/app/db_adapter.py b/app/ebashnya/app/db_adapter.py
+index d9ca34a..f5de1cd 100644
+--- a/app/ebashnya/app/db_adapter.py
++++ b/app/ebashnya/app/db_adapter.py
+@@ -185,6 +185,10 @@ class PostgreSQLAdapter:
+                     'app_quest_claims': ['uid', 'qid', 'period'],
+                     'app_duel_paid': ['uid', 'day'],
+                     'app_ghost_offers': ['uid', 'gid'],
++                    # v455: the ad tables are created by server.py without the app_ prefix; their key is (tag, uid) —
++                    # «ON CONFLICT (tag)» made PostgreSQL refuse every visit, so no ad link was ever counted
++                    'ad_hits': ['tag', 'uid'],
++                    'app_ad_hits': ['tag', 'uid'],
+                 }
+                 
+                 # Check if this table has a composite key
+diff --git a/app/ebashnya/app/server.py b/app/ebashnya/app/server.py
+index 66d85b2..1f87043 100644
+--- a/app/ebashnya/app/server.py
++++ b/app/ebashnya/app/server.py
+@@ -10083,6 +10083,22 @@ def handle_update(upd):
+     /api/tg-update endpoint when the TypeScript bot polls and relays the updates
+     this bot owns (/boss, inline duels, admin/support commands, my_chat_member,
+     Stars top-ups)."""
++    if upd.get("_start_count"):
++        # v455: the TypeScript bot answers a private «/start <метка>» itself and only hands us a copy to count the link
++        # (an ad tag, or a friend's/partner's/duel link that opened the bot chat). No reply from here — that would be a second greeting.
++        msg = upd.get("message") or {}
++        fr, text = msg.get("from"), (msg.get("text") or "")
++        if not fr or msg.get("chat", {}).get("type") != "private" or not text.startswith("/start"):
++            return
++        pay = (text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else "")[:64]
++        if not pay:
++            return
++        was_new = ensure_player(fr)
++        if pay.startswith(("ref_", "duel_", "p_")):
++            hello(fr, {"start_param": pay}, was_new, {})
++        else:
++            ad_hit(fr["id"], pay, was_new)
++        return
+     if upd.get("pre_checkout_query"):
+         try:
+             stars_precheckout(upd["pre_checkout_query"])
+diff --git a/src/index.ts b/src/index.ts
+index d9393b7..0676b14 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -131,6 +131,13 @@ bot.use(async (ctx, next) => {
+     void forwardUpdateToPython(ctx.update);
+     return;
+   }
++  // A private «/start <метка>» (an ad link t.me/<bot>?start=<tag>, or a friend's/partner's link that opened the bot chat)
++  // is still answered here, but the mini app has to count it: it gets a copy marked _start_count and does not reply.
++  const msg: any = (ctx.update as any).message;
++  const startText: string = (msg && msg.chat?.type === 'private' && typeof msg.text === 'string') ? msg.text : '';
++  if (/^\/start(@\w+)?\s+\S/.test(startText)) {
++    void forwardUpdateToPython({ ...ctx.update, _start_count: true });
++  }
+   return next();
+ });
+ 
