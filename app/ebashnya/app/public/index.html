@@ -467,6 +467,7 @@ h2 small{font-size:11px;letter-spacing:.06em;color:var(--dim);text-transform:non
 .lb li.me{background:#3a2418;box-shadow:inset 0 0 0 2px var(--ember)}.lb li.sep{margin-top:6px}
 .lb .lr{font-family:var(--f-num);color:var(--muted);text-align:right}.lb li:nth-child(-n+3) .lr{color:var(--gold)}
 .lb .ln{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lb .lc{font-size:11px;color:var(--dim)}.lb .lv{font-family:var(--f-num);color:var(--gold);text-align:right}
+.lb.reflist{max-height:40vh;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3d3452 transparent}
 .grrep{margin-left:4px;padding:2px 7px;white-space:nowrap}
 .lbcls{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin:2px 0 10px}.lbcls .btn.lball:not(.gold){box-shadow:inset 0 0 0 2px #e0a84a;color:#ffd890}.lbcls .btn{flex:none;white-space:nowrap;padding-left:7px;padding-right:7px}
 .lbnote{margin:6px 0 0;font-size:12px;color:var(--muted)}
@@ -11797,7 +11798,7 @@ function friendsSection(){
   <div class="raid px px-in">
     <p class="note" style="margin:0;text-align:left">Пригласи друга. В сообщении будет кнопка «Войти в башню» — друг начнёт свою игру с подарком, а ты получишь награду, когда он пройдёт:</p>
     <div class="refsteps">${REF_STEPS.slice(0,8).map(r=>`<span>${r.room} комнат: ${TKI()}${r.skips} <img src="${CORE_ICON}" alt="">${r.cores} <img src="${UI.coin}" alt="">${fmtN(r.gold)} <img src="${DUST_ICON}" alt="">${fmtN(r.dust)}</span>`).join('')}<span>…и дальше каждые 100 комнат — по 30 пропусков, без конца</span></div>
-    ${on?(fr.length?`<ol class="lb">${fr.slice(0,8).map((f,i)=>`<li><span class="lr">${i+1}</span><span class="ln">${esc(f.name)}${f.hold?' <small class="rhold" title="Награды за этого друга ждут проверки анти-чита">⏳ проверка</small>':''}</span><span class="lc" title="этапов пройдено · следующий">${REF_STEPS.filter(r=>f.room>=r.room).length}${(()=>{const n=REF_STEPS.find(r=>r.room>f.room);return n?' → '+n.room:''})()}</span><b class="lv">${f.room}</b></li>`).join('')}</ol>`:'<p class="note">Пока никто не пришёл по твоей ссылке.</p>'):'<p class="note">Счётчик друзей работает в Telegram. Здесь можно посмотреть и скопировать вызов.</p>'}
+    ${on?(fr.length?`<ol class="lb reflist">${fr.slice(0,100).map((f,i)=>`<li><span class="lr">${i+1}</span><span class="ln">${esc(f.name)}${f.hold?' <small class="rhold" title="Награды за этого друга ждут проверки анти-чита">⏳ проверка</small>':''}</span><span class="lc" title="этапов пройдено · следующий">${REF_STEPS.filter(r=>f.room>=r.room).length}${(()=>{const n=REF_STEPS.find(r=>r.room>f.room);return n?' → '+n.room:''})()}</span><b class="lv">${f.room}</b></li>`).join('')}</ol>`:'<p class="note">Пока никто не пришёл по твоей ссылке.</p>'):'<p class="note">Счётчик друзей работает в Telegram. Здесь можно посмотреть и скопировать вызов.</p>'}
     ${refReady()?`<button class="btn gold" data-act="ref-claim">Забрать: ${TKI()}${REF.claimable.skips} пропусков · ядра ${REF.claimable.cores} · ${fmtN(REF.claimable.gold||0)} золота · ${fmtN(REF.claimable.dust||0)} пыли</button>`:''}
     <button class="btn ember" data-act="challenge">Пригласить друга</button></div>`;
 }
