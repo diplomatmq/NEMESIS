@@ -132,3 +132,50 @@ class Progress(unittest.TestCase):
         self.assertTrue(self.put(hero(10))["ok"])
         app.submit_score(self.user, {"room": 10})
         app._ref_ping.assert_called_once()
+
+
+    def test_massacre_message_scope(self):
+        chat = -self.uid
+        msg = {"chat": {"type": "supergroup", "id": chat}, "from": {"id": self.uid},
+               "message_id": 8, "date": self.now, "text": "test"}
+        for m in (msg, msg, dict(msg, message_id=6, text="", photo=True),
+                  dict(msg, message_id=9, sender_chat=msg["chat"]),
+                  dict(msg, message_id=10, is_from_offline=True),
+                  dict(msg, message_id=11, text="", new_chat_members=[{}]),
+                  dict(msg, message_id=12, chat=dict(msg["chat"], type="private")),
+                  dict(msg, message_id=13, **{"from": {"id": self.uid, "is_bot": True}})):
+            app.mb_count_message(m)
+        g = {"chat_id": chat, "conds": {"min_messages": 3}}
+        self.assertIn("2 из 3", app.mb_progress_check(g, self.uid))
+        self.assertIn("0 из 3", app.mb_progress_check(g, self.uid+1))
+        self.assertIn("0 из 3", app.mb_progress_check(dict(g, chat_id=chat-1), self.uid))
+        self.assertFalse(app.mb_progress_check(dict(g, conds={}), self.uid))
+
+    @patch.object(app, "mb_bot_admin", return_value=True)
+    @patch.object(app, "mb_in_chat", return_value=True)
+    @patch.object(app, "mb_price", return_value=0)
+    @patch.object(app, "tg_try", return_value={"ok": True, "result": {"status": "member", "message_id": 12}})
+    def test_massacre_create_and_join(self, *_):
+        chat = -self.uid
+        body = dict(chat=chat, prize="Кубок", min_messages=2, min_floor=3)
+        for bad in (-1, 0.1, True, "x"):
+            self.assertEqual(app.mb_new(self.user, dict(body, min_floor=bad))[0], 400)
+        code, result = app.mb_new(self.user, body)
+        self.assertEqual(code, 200, result)
+        join = dict(gid=result["gid"], min_floor=0, min_messages=0, room=9999)
+        g = app._mb_row(join["gid"])
+        self.assertEqual(g["conds"]["min_messages"], 2)
+        self.assertEqual(g["conds"]["min_floor"], 3)
+        self.assertEqual(len(app._mb_conds_text(g["conds"])), 2)
+        self.assertEqual(app.mb_join(self.user, join)[0], 403)
+        for mid in (1, 2):
+            app.mb_count_message({"chat": {"id": chat, "type": "group"}, "from": {"id": self.uid},
+                                  "message_id": mid, "date": self.now, "text": True})
+        self.assertTrue(self.put(hero(2))["ok"])
+        self.assertEqual(app.mb_join(self.user, join)[0], 403)
+        self.assertTrue(self.put(hero(3))["ok"])
+        self.assertEqual(app.mb_join(self.user, join)[0], 200)
+        self.assertEqual(app._mb_count(join["gid"]), 1)
+        code, result = app.mb_new(self.user, dict(chat=chat-1, prize="Кубок"))
+        self.assertEqual(code, 200)
+        self.assertEqual(app.mb_join(self.user, result)[0], 200)

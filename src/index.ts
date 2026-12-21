@@ -106,7 +106,22 @@ function shouldForwardToPython(update: any): boolean {
   return false;
 }
 
-async function forwardUpdateToPython(update: unknown): Promise<void> {
+// Group commands already reach handle_update. For ordinary messages relay only
+// the content type and identifiers, leaving the original update to this bot.
+function relayChatActivity(msg: any): void {
+  if (!msg || !['group', 'supergroup'].includes(msg.chat?.type) ||
+      !msg.from || msg.from.is_bot || msg.sender_chat || msg.is_from_offline) return;
+  const kind = ['text', 'photo', 'video', 'sticker', 'animation', 'audio', 'document', 'voice',
+    'video_note', 'poll', 'contact', 'location', 'venue', 'dice', 'game', 'story'].find(k => msg[k]);
+  if (!kind) return;
+  const activity = {
+    chat: { id: msg.chat.id, type: msg.chat.type }, from: { id: msg.from.id },
+    message_id: msg.message_id, date: msg.date, [kind]: true,
+  };
+  void forwardUpdateToPython({ _mb_message: activity }, true);
+}
+
+async function forwardUpdateToPython(update: unknown, activity = false, retry = activity): Promise<void> {
   try {
     const response = await fetch(PY_FORWARD_URL, {
       method: 'POST',
@@ -115,11 +130,18 @@ async function forwardUpdateToPython(update: unknown): Promise<void> {
         'X-TG-Forward': config.bot.token,
       },
       body: JSON.stringify(update),
+      ...(activity ? { signal: AbortSignal.timeout(8000) } : {}),
     });
+    if (response.status >= 500 && retry) throw new Error(`HTTP ${response.status}`);
     if (!response.ok) {
       console.error(`⚠️ Forward to Python returned HTTP ${response.status}`);
     }
   } catch (error) {
+    // Only the counter is retried. Python deduplicates by chat and message id.
+    if (retry) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      return forwardUpdateToPython(update, activity, false);
+    }
     console.error('⚠️ Failed to forward update to the Python bot:', error);
   }
 }
@@ -134,6 +156,7 @@ bot.use(async (ctx, next) => {
   // A private «/start <метка>» (an ad link t.me/<bot>?start=<tag>, or a friend's/partner's link that opened the bot chat)
   // is still answered here, but the mini app has to count it: it gets a copy marked _start_count and does not reply.
   const msg: any = (ctx.update as any).message;
+  relayChatActivity(msg);
   const startText: string = (msg && msg.chat?.type === 'private' && typeof msg.text === 'string') ? msg.text : '';
   if (/^\/start(@\w+)?\s+\S/.test(startText)) {
     void forwardUpdateToPython({ ...ctx.update, _start_count: true });

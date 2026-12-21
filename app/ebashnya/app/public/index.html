@@ -8905,7 +8905,7 @@ function musicAtLaunch(){musicPrefs();if(!S||S.musicOn===false)return;Music.on=t
   try{Object.assign(Music.last,JSON.parse(localStorage.getItem('ember.musicLast')||'{}'));}catch(e){}
   try{if(!Music.started)Music.start();Music.set('title');}catch(e){}}
 let musicTick=0;
-const APP_VER='455';
+const APP_VER='456';
 /* one bad frame must never freeze the game: the error is shown once and the loop goes on */
 let errShown='';
 let lastErr='',lastErrAt=0;
@@ -14795,7 +14795,10 @@ function mbPrizesHtml(ps){if(!ps.length)return '';if(ps.length===1)return `${ps[
 const mbPz=t=>{const p=mbPrize(t);return {n:p.name,i:p.img};};
 function mbPrizeLive(inp,box){const f=()=>{const p=mbPrize(inp.value);box.innerHTML=p.img?`<div class="mbprz"><img src="${p.img}" alt=""><div><b>${mbEsc(p.name)}</b><div class="mbsub">Подарок из Telegram: в чате будет ссылкой на него, в игре — с картинкой.</div></div></div>`:'';};inp.addEventListener('input',f);f();}
 const mbNftTxt=n=>`🎁 не меньше ${n} NFT-${plural(n,'подарка','подарков','подарков')} в профиле`;
-const mbCondList=c=>{const a=[];if(c.chan)a.push(`📢 подписка на ${mbEsc(c.chan)}`);if(c.prem)a.push('💎 Telegram Premium');const n=parseInt(c.nft)||0;if(n)a.push(mbNftTxt(n));return a;};
+const mbCondList=c=>{const a=[];if(c.chan)a.push(`📢 подписка на ${mbEsc(c.chan)}`);if(c.prem)a.push('💎 Telegram Premium');const n=parseInt(c.nft)||0;if(n)a.push(mbNftTxt(n));
+  if(c.min_messages)a.push('💬 сообщений в этом чате от '+Number(c.min_messages));
+  if(c.min_floor)a.push('🏰 пройденный этаж от '+Number(c.min_floor));
+  return a;};
 const mbPlaceOpts=v=>[1,2,3,4,5,6,7,8,9,10].map(n=>`<option value="${n}"${n===v?' selected':''}>${n}</option>`).join('');
 function mbConds(c){return mbCondList({chan:c.cChan?c.chan:'',nft:c.cNft?c.nNft:0});}
 function mbPublish(){const st=MBX.st,c=st.cfg;st.phase='reg';st.regEnds=Date.now()+c.reg*1000;st.bots=[];st.reg=false;st.me={cls:S&&S.cls&&mbClasses().includes(S.cls)?S.cls:mbClasses()[0],path:'',skills:{},ready:false};
@@ -15023,7 +15026,13 @@ function mbOpenNew(pre){mbCss();mbClose();const ov=document.createElement('div')
     <label style="color:var(--text)"><input type="checkbox" id="mbC2"> Подписка на канал <input type="text" id="mbC2n" placeholder="@channel" style="width:130px;display:inline-block;padding:3px"></label>
     <div class="mbsub">Бот должен быть админом этого канала — иначе подписку не проверить, и розыгрыш не создастся.</div>
     <label style="color:var(--text)"><input type="checkbox" id="mbC3"> Не меньше <input type="text" id="mbC3n" value="1" inputmode="numeric" style="width:56px;display:inline-block;padding:3px"> NFT-подарков в профиле</label>
-    <div class="mbsub">Считаются только NFT — улучшенные подарки, видимые в профиле. Обычные не считаются.</div></div>
+    <div class="mbsub">Считаются только NFT — улучшенные подарки, видимые в профиле. Обычные не считаются.</div>
+    <label for="mbMinMessages">Минимум сообщений в этом чате</label>
+    <input id="mbMinMessages" type="number" inputmode="numeric" min="0" max="1000000000" step="1" value="0">
+    <div class="mbsub">Учитываются сообщения игрока, которые бот получил в выбранном чате, в том числе до объявления бойни.</div>
+    <label for="mbMinFloor">Минимальный пройденный этаж</label>
+    <input id="mbMinFloor" type="number" inputmode="numeric" min="0" max="10000000" step="1" value="0">
+    <div class="mbsub">Проверяется рекорд башни. Ноль отключает соответствующее условие.</div></div>
   <div class="mbsub" id="mbErr" style="color:#ff8a94;text-align:center"></div>
   <button class="mbbtn gold wide" id="mbGo">Опубликовать в чате</button><div class="mbsub" id="mbBal" style="text-align:center"></div><button class="mbbtn wide" data-mbgo="close">Закрыть</button></div>`;
   ov.querySelector('[data-mbgo="close"]').onclick=mbClose;
@@ -15042,7 +15051,10 @@ function mbOpenNew(pre){mbCss();mbClose();const ov=document.createElement('div')
     catch(e){sel.innerHTML=`<option value="">${e.status===401?'Открой игру в Telegram':'Не загрузилось: '+mbEsc(e.message)}</option>`;}};
   fillChats();v('#mbChF').onclick=()=>{const q=v('#mbChQ').value.trim();if(q)fillChats(q);};
   go.onclick=async()=>{if(go.disabled)return;go.disabled=true;v('#mbErr').textContent='';
-    const send=()=>mbApi('/mb/new',{chat:+v('#mbCh').value||0,title:v('#mbT').value,prizes:getPz(),skips:getPz.sk(),max:parseInt(v('#mbM').value)||MB_MAX,reg:+v('#mbR').value,delay:+v('#mbD').value,places:+v('#mbPl').value||1,
+    for(const input of [v('#mbMinMessages'),v('#mbMinFloor')]){
+      if(!input.checkValidity()){go.disabled=false;input.reportValidity();return;}
+    }
+    const send=()=>mbApi('/mb/new',{min_messages:+v('#mbMinMessages').value,min_floor:+v('#mbMinFloor').value,chat:+v('#mbCh').value||0,title:v('#mbT').value,prizes:getPz(),skips:getPz.sk(),max:parseInt(v('#mbM').value)||MB_MAX,reg:+v('#mbR').value,delay:+v('#mbD').value,places:+v('#mbPl').value||1,
         chan:v('#mbC2').checked?v('#mbC2n').value.trim():'',nft:v('#mbC3').checked?Math.max(1,parseInt(v('#mbC3n').value)||1):0,prem:v('#mbC4').checked?1:0,
         mode:v('#mbMode').value,late:+v('#mbLate').value,kit:v('#mbKit').value});
     try{if(!(+v('#mbCh').value))throw new Error('Выбери чат.');let r=await send();
@@ -15087,7 +15099,10 @@ function mbRenderReg0(){const st=MBS.st,o=mbOv();if(!o)return;MB_LATE_ON=!!((st.
   <button class="mbbtn wide" data-mbgo="close">Закрыть</button></div>`;
   o.querySelector('[data-mbgo="close"]').onclick=mbClose;
   const j=o.querySelector('[data-mbgo="join"]');if(j)j.onclick=async()=>{if(MBS.busy||joined)return;MBS.busy=true;j.disabled=true;j.textContent='Проверяю условия…';
-    try{await mbApi('/mb/join',{gid:MBS.gid});MBS.err='';const s2=await mbApi('/mb/state?gid='+MBS.gid);MBS.st=s2;}catch(e){MBS.err=e.message;}MBS.busy=false;MBS.rendered='';mbRenderReg();};
+    const gid=MBS.gid;
+    try{if(c.min_floor&&cloudReady&&(cloudDirty||saveTimer))await cloudFlush();
+      if(MBS.gid!==gid)return;
+      await mbApi('/mb/join',{gid});MBS.err='';const s2=await mbApi('/mb/state?gid='+MBS.gid);MBS.st=s2;}catch(e){MBS.err=e.message;}MBS.busy=false;MBS.rendered='';mbRenderReg();};
   const save=()=>{clearTimeout(MBS.saveT);MBS.saveT=setTimeout(async()=>{const el=document.getElementById('mbSv');
     try{await mbApi('/mb/fighter',{gid:MBS.gid,cls:MBS.me.cls,path:MBS.me.path,skills:MBS.me.skills,kit:MBS.me.kit||'steel'});if(el)el.textContent='сохранено';}catch(e){if(el)el.textContent=e.message;}},400);};
   if(me)mbBuildBind(o,me,()=>{mbRenderReg();save();});
@@ -15422,7 +15437,7 @@ if(!document.getElementById('mbDoneCss')){const st=document.createElement('style
 async function mbPubFill(){const el=document.getElementById('mbPub');if(!el||!(window.Telegram&&Telegram.WebApp&&Telegram.WebApp.initData))return;
   try{const r=await mbApi('/mb/public');if(!el.isConnected)return;const gs=r.games||[],off=(r.now||Date.now())-Date.now();
     const when=g=>{const now=Date.now()+off;return g.status==='reg'?(g.regEnds>now?'регистрация ещё '+mbClock(g.regEnds-now):'скоро битва'):g.status==='running'?(g.startAt>now?'битва через '+mbClock(g.startAt-now):'идёт битва'):'битва окончена';};
-    const cond=c=>[c.chan?'подписка на '+mbEsc(c.chan):'',c.nft?'NFT ≥ '+c.nft:'',c.prem?'Premium':''].filter(Boolean).join(' · ');
+    const cond=c=>[c.chan?'подписка на '+mbEsc(c.chan):'',c.nft?'NFT ≥ '+c.nft:'',c.prem?'Premium':'',c.min_messages?'сообщений ≥ '+Number(c.min_messages):'',c.min_floor?'этаж ≥ '+Number(c.min_floor):''].filter(Boolean).join(' · ');
     el.innerHTML=`<div class="panel px" style="margin:10px 0"><b style="color:var(--gold)">Открытые бойни</b><div class="sub">Бойни в открытых чатах: можно вступить в чат и участвовать или просто смотреть.</div>
       ${(()=>{const row=g=>`<div class="mbpubrow${g.status==='done'?' mbdone':''}" style="display:flex;gap:8px;align-items:center;margin-top:9px;padding-top:8px;border-top:1px solid #2a2433"><div style="flex:1;min-width:0">
         <div style="color:#f0e7d3">${mbEsc(g.title)}</div>

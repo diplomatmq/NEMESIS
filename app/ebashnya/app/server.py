@@ -7631,6 +7631,8 @@ db.execute("""CREATE TABLE IF NOT EXISTS mb_players(pk TEXT PRIMARY KEY, gid TEX
   stats TEXT, joined REAL DEFAULT 0)""")
 db.execute("CREATE INDEX IF NOT EXISTS mb_players_gid ON mb_players(gid)")
 db.execute("CREATE TABLE IF NOT EXISTS mb_msgs(pk TEXT PRIMARY KEY, chat_id BIGINT, uid BIGINT, n INTEGER DEFAULT 0)")
+db.execute("CREATE TABLE IF NOT EXISTS mb_seen(pk TEXT PRIMARY KEY, ts BIGINT)")
+db.execute("CREATE INDEX IF NOT EXISTS mb_seen_ts ON mb_seen(ts)")
 db.commit()
 
 def mb_duration(n):
@@ -7843,6 +7845,48 @@ def mb_command(msg):
                 + ("" if mb_bot_admin(chat["id"]) else f"\n\n⚠️ Сначала сделайте @{BOT_USERNAME} админом этого чата."),
            reply_markup={"inline_keyboard": [[{"text": "⚔️ Создать бойню", "url": app_link("mbc_" + mb_cid_enc(chat["id"]))}]]})
 
+MB_MESSAGE_TYPES = ("text", "photo", "video", "sticker", "animation", "audio", "document", "voice",
+                    "video_note", "poll", "contact", "location", "venue", "dice", "game", "story")
+
+def mb_count_message(msg):
+    """Only Telegram-originated group messages, never Mini App request bodies."""
+    chat, author = msg.get("chat") or {}, msg.get("from") or {}
+    if (chat.get("type") not in ("group", "supergroup") or author.get("is_bot") or msg.get("sender_chat")
+            or msg.get("is_from_offline") or not any(msg.get(k) for k in MB_MESSAGE_TYPES)):
+        return
+    cid, uid, mid, ts = chat.get("id"), author.get("id"), msg.get("message_id"), msg.get("date")
+    if not all(type(v) is int for v in (cid, uid, mid, ts)) or cid >= 0 or uid <= 0 or mid <= 0:
+        return
+    # The deduplication window is longer than the accepted age of a delivered update.
+    if ts < time.time() - 2 * 86400:
+        return
+    with db_lock:
+        try:
+            added = db.execute("INSERT OR IGNORE INTO mb_seen(pk,ts) VALUES(?,?)", (f"{cid}:{mid}", ts))
+            if added.rowcount == 1:
+                db.execute("INSERT INTO mb_msgs(pk,chat_id,uid,n) VALUES(?,?,?,1) "
+                           "ON CONFLICT(pk) DO UPDATE SET n=mb_msgs.n+1", (f"{cid}:{uid}", cid, uid))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+def mb_progress_check(g, uid):
+    """Caller holds db_lock through registration. Existing games have no thresholds."""
+    c = g["conds"]
+    messages, floor = c.get("min_messages", 0), c.get("min_floor", 0)
+    missing = []
+    if messages:
+        row = db.execute("SELECT n FROM mb_msgs WHERE pk=?", (f"{g['chat_id']}:{uid}",)).fetchone()
+        have = row[0] if row else 0
+        if have < messages:
+            missing.append(f"Сообщений в этом чате — {have} из {messages}.")
+    if floor:
+        have = _player_room(uid) or 0
+        if have < floor:
+            missing.append(f"Нужно пройти этаж {floor}. Твой рекорд — {have}.")
+    return " ".join(missing)
+
 def _mb_conds_text(c):
     out = []
     if c.get("chan"):
@@ -7852,6 +7896,10 @@ def _mb_conds_text(c):
     if mb_nft_need(c):
         n = mb_nft_need(c)
         out.append(f"🎁 не меньше {n} NFT-{plural_ru(n, 'подарка', 'подарков', 'подарков')} в профиле")
+    if c.get("min_messages"):
+        out.append(f"💬 Сообщений в этом чате — от {c['min_messages']}")
+    if c.get("min_floor"):
+        out.append(f"🏰 Пройти этаж {c['min_floor']} или выше")
     return out
 
 def mb_tgtime(ts, fallback):
@@ -7919,6 +7967,12 @@ def mb_new(user, body):
         places = max(1, min(10, int(body.get("places", 1) or 1)))
     except (TypeError, ValueError):
         return 400, {"ok": False, "reason": "Проверь числа."}
+    limits = {}
+    for key, maximum in (("min_messages", 10**9), ("min_floor", 10**7)):
+        value = body.get(key, 0)
+        if type(value) is not int or not 0 <= value <= maximum:
+            return 400, {"ok": False, "reason": "Проверь минимальное число сообщений и этаж. Укажи целые числа от нуля."}
+        limits[key] = value
     if reg not in MB_REG_MIN or delay not in MB_DELAY_MIN:
         return 400, {"ok": False, "reason": "Неверное время."}
     places = min(places, mx)
@@ -7962,7 +8016,7 @@ def mb_new(user, body):
         plan_at = reg_ends + delay * 60 + (MB_LEAD_IN if delay == 0 else 0)
         db.execute("INSERT INTO mb_games(id, chat_id, chat_title, by_uid, title, prize, conds, max_n, created, reg_ends, plan_at, status, flags) "
                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (gid, chat_id, t.get("t", ""), user["id"], title, prize, json.dumps({"chan": chan, "nft": nnft, "prem": 1 if body.get("prem") else 0, "places": places, "prizes": prizes, "pimg": pimg, "purl": purl,
+                   (gid, chat_id, t.get("t", ""), user["id"], title, prize, json.dumps({**limits, "chan": chan, "nft": nnft, "prem": 1 if body.get("prem") else 0, "places": places, "prizes": prizes, "pimg": pimg, "purl": purl,
                                                   "late": 1 if body.get("late") else 0, "mode": "rooms" if body.get("mode") == "rooms" else "fair",   # v377: the lottery arena is gone — an arena is always the honest one
                                                   "kit": body.get("kit") if body.get("kit") in MB_KITS else "steel"}),
                     mx, now, reg_ends, plan_at, "reg", json.dumps({"paid": price + sk_cost, "sk": sk_cost})))
@@ -8102,6 +8156,9 @@ def mb_join(user, body):
         g = _mb_row(gid)
         if g["status"] != "reg" or time.time() >= g["reg_ends"]:
             return 409, {"ok": False, "reason": "Регистрация закрыта."}
+        why = mb_progress_check(g, user["id"])
+        if why:
+            return 403, {"ok": False, "reason": why}
         if _mb_count(gid) >= g["max_n"]:
             return 409, {"ok": False, "reason": "Мест больше нет."}
         db.execute("INSERT OR IGNORE INTO mb_players(pk, gid, uid, name, username, cls, stats, joined) VALUES(?,?,?,?,?,?,?,?)",
@@ -8562,7 +8619,8 @@ def mb_public(user):
             out.append({"gid": r[0], "title": r[3], "chat": r[2] or "", "link": "https://t.me/" + un, "status": r[9],
                         "count": cnt.get(r[0], 0), "max": r[6], "mode": c.get("mode", "arena"), "prize": r[4] or "",
                         "regEnds": int(r[7] * 1000), "startAt": int((r[8] or 0) * 1000),
-                        "conds": {"chan": c.get("chan", ""), "nft": c.get("nft", 0), "prem": c.get("prem", 0)}})
+                        "conds": {"chan": c.get("chan", ""), "nft": c.get("nft", 0), "prem": c.get("prem", 0),
+                                  "min_messages": c.get("min_messages", 0), "min_floor": c.get("min_floor", 0)}})
             if len(out) >= 12:
                 break
         _mb_pub_cache.update(at=now, games=out)
@@ -9147,7 +9205,7 @@ class Handler(BaseHTTPRequestHandler):
         getUpdates poller, so it hands us the updates we own (/boss, inline duels,
         admin/support commands, my_chat_member, Stars top-ups). The body is the raw
         Telegram update; the request is authorised with the token both containers share."""
-        if self.headers.get("X-TG-Forward", "") != BOT_TOKEN:
+        if not BOT_TOKEN or self.headers.get("X-TG-Forward", "") != BOT_TOKEN:
             return self.send_json(403, {"ok": False})
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -9155,6 +9213,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             log.warning("tg-update body: %s", e)
             return self.send_json(400, {"ok": False})
+        if upd.get("_mb_message"):
+            try:
+                mb_count_message(upd["_mb_message"])
+            except Exception:
+                log.exception("massacre message counter")
+                return self.send_json(503, {"ok": False})
+            return self.send_json(200, {"ok": True})
         threading.Thread(target=_handle_update_safe, args=(upd,), daemon=True).start()
         return self.send_json(200, {"ok": True})
 
@@ -10083,6 +10148,11 @@ def handle_update(upd):
     /api/tg-update endpoint when the TypeScript bot polls and relays the updates
     this bot owns (/boss, inline duels, admin/support commands, my_chat_member,
     Stars top-ups)."""
+    if upd.get("message"):
+        try:
+            mb_count_message(upd["message"])
+        except Exception:
+            log.exception("massacre message counter")
     if upd.get("_start_count"):
         # v455: the TypeScript bot answers a private «/start <метка>» itself and only hands us a copy to count the link
         # (an ad tag, or a friend's/partner's/duel link that opened the bot chat). No reply from here — that would be a second greeting.
@@ -10364,6 +10434,7 @@ def housekeeping_loop():
                 db.execute("DELETE FROM raid_hits WHERE week<? AND week>=0", (old,))
                 db.execute("DELETE FROM raid_tries WHERE day<?", (day_id() - 7,))
                 db.execute("DELETE FROM raid_tries_c WHERE day<?", (day_id() - 7,))
+                db.execute("DELETE FROM mb_seen WHERE ts<?", (int(time.time()) - 3 * 86400,))
                 db.execute("DELETE FROM fight_log WHERE ts<?", (time.time() - 120 * 86400,))
                 db.execute("DELETE FROM act WHERE day<?", (day_id() - 400,))
                 db.commit()
