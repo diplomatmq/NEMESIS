@@ -7632,6 +7632,14 @@ db.execute("""CREATE TABLE IF NOT EXISTS mb_players(pk TEXT PRIMARY KEY, gid TEX
 db.execute("CREATE INDEX IF NOT EXISTS mb_players_gid ON mb_players(gid)")
 db.execute("CREATE TABLE IF NOT EXISTS mb_msgs(pk TEXT PRIMARY KEY, chat_id BIGINT, uid BIGINT, n INTEGER DEFAULT 0)")
 db.execute("CREATE TABLE IF NOT EXISTS mb_seen(pk TEXT PRIMARY KEY, ts BIGINT)")
+# The existing deduplication history lasts three days, longer than the longest
+# registration (24 hours). Older rows have no author and cannot affect new games.
+_mb_seen_cols = {r[1] for r in db.execute("PRAGMA table_info(mb_seen)")}
+if "actor" not in _mb_seen_cols:
+    db.execute("ALTER TABLE mb_seen ADD COLUMN actor TEXT")
+if "mid" not in _mb_seen_cols:
+    db.execute("ALTER TABLE mb_seen ADD COLUMN mid BIGINT")
+db.execute("CREATE INDEX IF NOT EXISTS mb_seen_actor_ts ON mb_seen(actor,ts)")
 db.execute("CREATE INDEX IF NOT EXISTS mb_seen_ts ON mb_seen(ts)")
 db.commit()
 
@@ -7862,7 +7870,8 @@ def mb_count_message(msg):
         return
     with db_lock:
         try:
-            added = db.execute("INSERT OR IGNORE INTO mb_seen(pk,ts) VALUES(?,?)", (f"{cid}:{mid}", ts))
+            added = db.execute("INSERT OR IGNORE INTO mb_seen(pk,ts,actor,mid) VALUES(?,?,?,?)",
+                               (f"{cid}:{mid}", ts, f"{cid}:{uid}", mid))
             if added.rowcount == 1:
                 db.execute("INSERT INTO mb_msgs(pk,chat_id,uid,n) VALUES(?,?,?,1) "
                            "ON CONFLICT(pk) DO UPDATE SET n=mb_msgs.n+1", (f"{cid}:{uid}", cid, uid))
@@ -7871,16 +7880,28 @@ def mb_count_message(msg):
             db.rollback()
             raise
 
+def mb_message_period(c):
+    return "с начала регистрации" if c.get("message_period") == "registration" else "за всё время"
+
 def mb_progress_check(g, uid):
     """Caller holds db_lock through registration. Existing games have no thresholds."""
     c = g["conds"]
     messages, floor = c.get("min_messages", 0), c.get("min_floor", 0)
     missing = []
     if messages:
-        row = db.execute("SELECT n FROM mb_msgs WHERE pk=?", (f"{g['chat_id']}:{uid}",)).fetchone()
-        have = row[0] if row else 0
+        actor = f"{g['chat_id']}:{uid}"
+        if c.get("message_period") == "registration":
+            # Use Telegram send time, not delivery time. Within the first second
+            # the announcement's message id separates earlier and later messages.
+            start = int(g["created"])
+            have = db.execute("SELECT COUNT(*) FROM mb_seen WHERE actor=? AND ts>=? AND ts<? AND ts<=? "
+                              "AND (ts>? OR mid>?)",
+                              (actor, start, g["reg_ends"], int(time.time()), start, g.get("post_mid") or 0)).fetchone()[0]
+        else:
+            row = db.execute("SELECT n FROM mb_msgs WHERE pk=?", (actor,)).fetchone()
+            have = row[0] if row else 0
         if have < messages:
-            missing.append(f"Сообщений в этом чате — {have} из {messages}.")
+            missing.append(f"Сообщений в этом чате {mb_message_period(c)} — {have} из {messages}.")
     if floor:
         have = _player_room(uid) or 0
         if have < floor:
@@ -7897,7 +7918,7 @@ def _mb_conds_text(c):
         n = mb_nft_need(c)
         out.append(f"🎁 не меньше {n} NFT-{plural_ru(n, 'подарка', 'подарков', 'подарков')} в профиле")
     if c.get("min_messages"):
-        out.append(f"💬 Сообщений в этом чате — от {c['min_messages']}")
+        out.append(f"💬 Сообщений в этом чате {mb_message_period(c)} — от {c['min_messages']}")
     if c.get("min_floor"):
         out.append(f"🏰 Пройти этаж {c['min_floor']} или выше")
     return out
@@ -7967,7 +7988,10 @@ def mb_new(user, body):
         places = max(1, min(10, int(body.get("places", 1) or 1)))
     except (TypeError, ValueError):
         return 400, {"ok": False, "reason": "Проверь числа."}
-    limits = {}
+    period = body.get("message_period", "all")
+    if period not in ("all", "registration"):
+        return 400, {"ok": False, "reason": "Выбери период подсчёта сообщений."}
+    limits = {"message_period": period}
     for key, maximum in (("min_messages", 10**9), ("min_floor", 10**7)):
         value = body.get(key, 0)
         if type(value) is not int or not 0 <= value <= maximum:
@@ -8620,7 +8644,8 @@ def mb_public(user):
                         "count": cnt.get(r[0], 0), "max": r[6], "mode": c.get("mode", "arena"), "prize": r[4] or "",
                         "regEnds": int(r[7] * 1000), "startAt": int((r[8] or 0) * 1000),
                         "conds": {"chan": c.get("chan", ""), "nft": c.get("nft", 0), "prem": c.get("prem", 0),
-                                  "min_messages": c.get("min_messages", 0), "min_floor": c.get("min_floor", 0)}})
+                                  "min_messages": c.get("min_messages", 0), "message_period": c.get("message_period", "all"),
+                                  "min_floor": c.get("min_floor", 0)}})
             if len(out) >= 12:
                 break
         _mb_pub_cache.update(at=now, games=out)

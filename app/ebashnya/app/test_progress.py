@@ -165,6 +165,7 @@ class Progress(unittest.TestCase):
         join = dict(gid=result["gid"], min_floor=0, min_messages=0, room=9999)
         g = app._mb_row(join["gid"])
         self.assertEqual(g["conds"]["min_messages"], 2)
+        self.assertEqual(g["conds"]["message_period"], "all")
         self.assertEqual(g["conds"]["min_floor"], 3)
         self.assertEqual(len(app._mb_conds_text(g["conds"])), 2)
         self.assertEqual(app.mb_join(self.user, join)[0], 403)
@@ -179,3 +180,30 @@ class Progress(unittest.TestCase):
         code, result = app.mb_new(self.user, dict(chat=chat-1, prize="Кубок"))
         self.assertEqual(code, 200)
         self.assertEqual(app.mb_join(self.user, result)[0], 200)
+
+    @patch.object(app, "mb_bot_admin", return_value=True)
+    @patch.object(app, "mb_in_chat", return_value=True)
+    @patch.object(app, "mb_price", return_value=0)
+    @patch.object(app, "tg_try", return_value={"ok": True, "result": {"status": "member", "message_id": 12}})
+    def test_massacre_registration_period(self, *_):
+        chat = -self.uid
+        body = dict(chat=chat, prize="Кубок", min_messages=2, message_period="registration")
+        self.assertEqual(app.mb_new(self.user, dict(body, message_period="unknown"))[0], 400)
+        code, result = app.mb_new(self.user, body)
+        self.assertEqual(code, 200, result)
+        g = app._mb_row(result["gid"])
+        self.assertIn("с начала регистрации", app._mb_conds_text(g["conds"])[0])
+        join = dict(gid=result["gid"], message_period="all")
+        msg = {"chat": {"type": "group", "id": chat}, "from": {"id": self.uid}, "text": True}
+        # Delayed old delivery, earlier message in the same second and duplicate.
+        for mid, ts in [(10, self.now-60), (11, self.now), (13, self.now), (13, self.now)]:
+            app.mb_count_message(dict(msg, message_id=mid, date=ts))
+        self.assertFalse(app.mb_progress_check(dict(g, conds={"min_messages": 3}), self.uid))
+        code, failure = app.mb_join(self.user, join)
+        self.assertEqual(code, 403)
+        self.assertIn("1 из 2", failure["reason"])
+        app.time.time.return_value = self.now + 3
+        app.mb_count_message(dict(msg, message_id=14, date=self.now+2))
+        self.assertEqual(app.mb_join(self.user, join)[0], 200)
+        later = dict(g, created=self.now+3, post_mid=15)
+        self.assertIn("0 из 2", app.mb_progress_check(later, self.uid))
