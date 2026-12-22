@@ -5247,6 +5247,193 @@ def chan_loop():
         except Exception as e:
             log.warning("chan loop: %s", e)
 
+# ---------------------------------------------------------------- v-NY «Новогодняя ёлка» (owner, 21.12.2026)
+# Every player has his OWN tree. Each day he can open 2 gifts: one after 15 rooms won today, one after 50 (counted by the
+# server from the save, like the daily quests). The tree grows with the days in a row he opened at least one gift:
+# 6 / 8 / 10 / 12 / 14 / 17 / 20 gifts (a missed day takes it one step back). Inside: skips, gold, experience, dust —
+# what exactly is decided here when he opens the box, the size grows with his floor and his tree. From the prize day on
+# (NY_PRIZE_FROM) a full tree hides special gifts, NY_PRIZES a day for the whole game (10 in all, one a person): who opens one
+# wins, the admins get a message in the bot, everyone after that finds an ordinary gift there. The special prize is never named anywhere.
+NY_FROM = os.environ.get("NY_FROM", "2026-12-23")          # first day (owner's time zone, AC_TZ)
+NY_TO = os.environ.get("NY_TO", "2026-12-31")              # last day
+NY_PRIZE_FROM = os.environ.get("NY_PRIZE_FROM", "2026-12-29")
+NY_SIZES = (6, 8, 10, 12, 14, 17, 20)
+NY_NEED = tuple(int(x) for x in os.environ.get("NY_NEED", "15,50").split(","))   # rooms won today for the 1st and the 2nd gift
+NY_BACK = int(os.environ.get("NY_BACK", "1"))              # steps the tree loses for every missed day (0 = it only does not grow)
+NY_PRIZES = tuple(int(x) for x in os.environ.get("NY_PRIZES", "3,3,4").split(","))   # special gifts by day from NY_PRIZE_FROM: 10 in all
+NY_HOURS = (12, 21)                                        # each of them is put under the tree at its own secret moment between these hours
+RL.update({"ny": (20, 60)})
+
+def _ny_dayn(iso):
+    y, m, d = (int(x) for x in iso.split("-"))
+    import datetime as _dt
+    return int((_dt.datetime(y, m, d, tzinfo=_dt.timezone.utc).timestamp()) // 86400)
+
+def _ny_on(uid=None):
+    d = q_day()
+    if _ny_dayn(NY_FROM) <= d <= _ny_dayn(NY_TO):
+        return True
+    return bool(uid in ADMIN_IDS or _kv_get("ny:force", "") == "1")   # admins see it before the start (to test); the switch opens it
+
+def _ny_get(uid):
+    try:
+        v = json.loads(_kv_get(f"ny:{uid}", "") or "{}")
+    except ValueError:
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+def _ny_level(v, day):
+    """The tree's level today: its stored level when he already opened a gift today, else what it will be after the first."""
+    if v.get("day") == day:
+        return int(v.get("lvl") or 1)
+    last, lvl = v.get("last"), int(v.get("lvl") or 0)
+    if not last:
+        return 1
+    gap = day - int(last)
+    if gap <= 1:
+        return lvl + 1
+    return max(1, min(lvl, len(NY_SIZES)) - (gap - 1) * NY_BACK)          # owner, 22.12: a missed day makes the tree one step smaller than it was
+
+def _ny_winners():
+    try:
+        v = json.loads(_kv_get("ny:winners", "[]") or "[]")
+    except ValueError:
+        v = []
+    return v if isinstance(v, list) else []
+
+def _ny_slots(day):
+    """The day's special gifts: [{at, box}] — the secret moment of each and the order of boxes it lies in. Made once a day, never
+    sent to the game. What was not found on the days before is added to today's number. Caller holds db_lock."""
+    k = f"ny:slots:{day}"
+    raw = _kv_get(k, "")
+    if not raw:
+        rnd = random.SystemRandom()
+        n = max(0, sum(NY_PRIZES[:day - _ny_dayn(NY_PRIZE_FROM) + 1]) - len(_ny_winners()))
+        part = (NY_HOURS[1] - NY_HOURS[0]) * 3600 / max(1, n)      # every gift has its own part of the window, so they do not come at once
+        out = [{"at": int(q_day_start(day) + NY_HOURS[0] * 3600 + part * (j + rnd.random())),
+                "box": rnd.sample(range(NY_SIZES[-1]), NY_SIZES[-1])} for j in range(n)]
+        db.execute("INSERT OR IGNORE INTO kv(k, v) VALUES(?,?)", (k, json.dumps(out)))
+        raw = _kv_get(k, "") or json.dumps(out)
+    return json.loads(raw)
+
+def _ny_special(uid, day, i, size):
+    """Does the special gift lie in box i for this player now? Full tree only, one a person, never more than NY_PRIZES in all.
+    A gift lies in one box of 20 (5 %); every hour nobody finds it, one box more. Caller holds db_lock."""
+    if size < NY_SIZES[-1] or not _ny_dayn(NY_PRIZE_FROM) <= day <= _ny_dayn(NY_TO) or uid in ADMIN_IDS or is_flagged(uid) or is_banned(uid):
+        return False
+    won = _ny_winners()
+    if len(won) >= sum(NY_PRIZES) or any(w.get("uid") == uid for w in won):
+        return False
+    now = time.time()
+    for j, sl in enumerate(_ny_slots(day)):
+        if now < sl["at"] or i not in sl["box"][:1 + int((now - sl["at"]) // 3600)] or _kv_get(f"ny:prize:{day}:{j}", ""):
+            continue
+        if db.execute("INSERT OR IGNORE INTO kv(k, v) VALUES(?,?)", (f"ny:prize:{day}:{j}", str(uid))).rowcount == 1:
+            return True
+    return False
+
+def _ny_won_today(uid):
+    sv = _save_of(uid) or {}
+    base = _qbase(uid)
+    return 0 if base is None else max(0, as_int((sv.get("st") or {}).get("wins"), 0, 10**9) - base)
+
+def _ny_state(uid):
+    day = q_day()
+    v = _ny_get(uid)
+    lvl = _ny_level(v, day)
+    size = NY_SIZES[min(lvl, len(NY_SIZES)) - 1]
+    opened = v.get("open") if v.get("day") == day else {}
+    won = _ny_won_today(uid)
+    can = sum(1 for n in NY_NEED if won >= n) - len(opened or {})
+    nxt = next((n for n in NY_NEED if won < n), None)
+    return {"ok": True, "on": _ny_on(uid), "lvl": lvl, "size": size, "next": NY_SIZES[min(lvl + 1, len(NY_SIZES)) - 1],
+            "open": opened or {}, "can": max(0, can), "won": won, "need": list(NY_NEED), "nextAt": nxt,
+            "resetAt": int(q_day_start(day + 1) * 1000), "endsAt": int(q_day_start(_ny_dayn(NY_TO) + 1) * 1000),
+            "startsAt": int(q_day_start(_ny_dayn(NY_FROM)) * 1000), "now": int(time.time() * 1000)}
+
+def ny_get(user):
+    with db_lock:
+        st = _ny_state(user["id"])
+        db.commit()
+    return 200, st
+
+def _ny_roll(uid, lvl):
+    room = _q_room(uid)
+    G = round((8 + room * 3.2) * 10 * Q_EARLY(room))
+    X = round(18 + room * 7 + room * room * 0.05)
+    k = 1 + 0.1 * (lvl - 1)                                    # +10 % a day of the streak
+    r = random.random()
+    if r < 0.30:
+        return {"skips": random.choices((1, 2, 3), weights=(60, 30, 10))[0] + (1 if lvl >= 7 and random.random() < 0.3 else 0)}
+    if r < 0.55:
+        return {"gold": int(G * random.uniform(1.0, 3.0) * k)}
+    if r < 0.80:
+        return {"xp": int(X * random.uniform(1.5, 4.0) * k)}
+    return {"dust": int((6 + room * 0.15) * random.uniform(2.0, 5.0) * k)}
+
+def ny_open(user, body):
+    uid = user["id"]
+    if not rate_ok(uid, "ny"):
+        return 429, {"ok": False, "reason": "slow"}
+    i = as_int(body.get("i"), -1, 99)
+    with db_lock:
+        if not _ny_on(uid):
+            return 200, {"ok": False, "reason": "off"}
+        day = q_day()
+        v = _ny_get(uid)
+        lvl = _ny_level(v, day)
+        size = NY_SIZES[min(lvl, len(NY_SIZES)) - 1]
+        if not 0 <= i < size:
+            return 200, {"ok": False, "reason": "box"}
+        opened = (v.get("open") if v.get("day") == day else None) or {}
+        if str(i) in opened:
+            return 200, {"ok": False, "reason": "opened"}
+        won = _ny_won_today(uid)
+        if sum(1 for n in NY_NEED if won >= n) - len(opened) <= 0:
+            return 200, dict(_ny_state(uid), ok=False, reason="rooms")
+        if v.get("day") != day:                               # the first gift of the day: the streak moves on
+            v["day"] = v["last"] = day
+            v["lvl"] = lvl
+        rw = {"special": 1} if _ny_special(uid, day, i, size) else None
+        if rw is None:
+            rw = _ny_roll(uid, lvl)
+        opened[str(i)] = rw
+        v["open"] = opened
+        _kv_set(f"ny:{uid}", json.dumps(v))
+        if rw.get("gold") or rw.get("xp") or rw.get("dust"):
+            _ecr_add(uid, g=rw.get("gold", 0), x=rw.get("xp", 0), d=rw.get("dust", 0))
+        if rw.get("skips"):
+            db.execute("UPDATE players SET skips=skips+? WHERE id=?", (rw["skips"], uid))
+            db.execute("INSERT INTO star_ledger(uid, delta, what, n, ts) VALUES(?,?,?,?,?)", (uid, 0, "ny-skips", rw["skips"], time.time()))
+        if rw.get("special"):
+            lst = _ny_winners()
+            lst.append({"day": day, "uid": uid, "name": (user.get("first_name") or "") + (" @" + user["username"] if user.get("username") else ""), "t": int(time.time())})
+            _kv_set("ny:winners", json.dumps(lst))
+            nwin = len(lst)
+        st = _ny_state(uid)
+        sst = _stars_state(uid)
+        db.commit()
+    if rw.get("special"):
+        who = (user.get("first_name") or "игрок") + (f" (@{user['username']})" if user.get("username") else "")
+        log.info("NY: special gift of %s found by %s", day, uid)
+        for a in ADMIN_IDS:
+            try:
+                tg("sendMessage", chat_id=a, text=f"🎄 Ёлка: главный подарок найден ({nwin} из {sum(NY_PRIZES)})!\nИгрок: {who}\nID: {uid}")
+            except Exception as e:
+                log.info("NY note to admin %s: %s", a, e)
+    return 200, dict(st, ok=True, i=i, reward=rw, stars=sst)
+
+def admin_ny(user, body):
+    if user["id"] not in ADMIN_IDS:
+        return 403, {"ok": False}
+    with db_lock:
+        if "force" in body:
+            _kv_set("ny:force", "1" if body.get("force") else "0")
+        lst = _ny_winners()
+        out = {"ok": True, "force": _kv_get("ny:force", "") == "1", "winners": lst, "from": NY_FROM, "to": NY_TO, "prizeFrom": NY_PRIZE_FROM, "total": sum(NY_PRIZES)}
+        db.commit()
+    return 200, out
+
 def quests_claim(user, body):
     qid = str(body.get("id", ""))
     q = QMAP.get(qid)
@@ -9138,6 +9325,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(*stars_get(u))
             if path == "/api/quests":
                 return self.send_json(*quests_get(u))
+            if path == "/api/ny":
+                return self.send_json(*ny_get(u))
             if path == "/api/nft":
                 return self.send_json(*nft_mine(u))
             if path == "/api/gr":
@@ -9307,6 +9496,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/luck": lambda: luck_spin(u, body),
             "/api/luck/info": lambda: luck_info(u),
             "/api/quests/claim": lambda: quests_claim(u, body),
+            "/api/ny/open": lambda: ny_open(u, body),
+            "/api/admin/ny": lambda: admin_ny(u, body),
             "/api/nft/boss": lambda: nft_boss(u, body),
             "/api/nft/withdraw": lambda: nft_withdraw(u, body),
             "/api/notify": lambda: notify_set(u, body),
