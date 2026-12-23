@@ -10,6 +10,7 @@ import { handleAchievements } from './bot/handlers/achievements';
 import { ADMIN_IDS, handleDbStats, handleTop, handleSeasonStart, handleSeasonStartCallback, handleAdminCommand, handleGiveItem, handleNftGive, handleChatToggle } from './bot/handlers/admin';
 import { handleSlotSpinCount, handleDiceMessage, handleSlotPayment } from './bot/handlers/slots';
 import { handleNewRef, handleRef, handleReferralCallback, handleReferralTextInput } from './bot/handlers/referral';
+import { handleMes, handleMesTextInput } from './bot/handlers/mes';
 import { handlePayout, handlePayoutCallback, handlePayoutTextInput } from './bot/handlers/payout';
 import { handleBan, handleUnban, handleGoblins, handleBannedUser } from './bot/handlers/bans';
 import { handleInlineQuery, handleChatBossCallback } from './bot/handlers/inline';
@@ -338,6 +339,7 @@ bot.command('ban', handleBan);
 bot.command('unban', handleUnban);
 bot.command('chat', handleChatToggle);
 bot.command('payout', handlePayout);
+bot.command('mes', handleMes);
 
 // Referral system
 bot.command('new_ref', handleNewRef);
@@ -389,6 +391,8 @@ bot.on('message:text', async (ctx) => {
   if (await handleReferralTextInput(ctx)) return;
   // Payout amount answers (admins using /payout).
   if (await handlePayoutTextInput(ctx)) return;
+  // /mes broadcast answers (admins messaging a player's referrals).
+  if (await handleMesTextInput(ctx)) return;
   if (ctx.chat.type === 'private') {
     await handleSlotSpinCount(ctx);
   }
@@ -498,6 +502,7 @@ async function start() {
       { command: 'nft', description: 'Заявки на NFT' },
       { command: 'chat', description: 'Вкл/выкл чат-игру в чате' },
       { command: 'payout', description: 'Вывод звёзд владельцам' },
+      { command: 'mes', description: 'Рассылка рефералам игрока' },
       { command: 'terms', description: 'Условия использования' },
       { command: 'paysupport', description: 'Помощь с оплатой' },
     ];

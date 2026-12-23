@@ -11946,7 +11946,8 @@ const wbBossRu=b=>L.ENEMIES[L.wbType(b)].ru,bossRuR=R=>R&&R.wb?wbBossRu(R.b):grB
 let WBM=null,wbBusy=false,wbInvite=null,wbPollT=null,wbSeenDone=(()=>{try{return JSON.parse(localStorage.getItem('ember.wbSeen')||'[]');}catch(e){return [];}})();
 let wbSync=0;
 var wbQSeen=new Set();
-async function wbRefresh(){if(!(window.EmberNet&&EmberNet.tg&&EmberNet.wb))return;let r=null;try{r=await EmberNet.wb();}catch(e){}if(!r||!r.ok)return;
+async function wbRefresh(){if(!(window.EmberNet&&EmberNet.tg&&EmberNet.wb)){clearTimeout(wbPollT);wbPollT=setTimeout(wbRefresh,15000);return;}let r=null;try{r=await EmberNet.wb();}catch(e){}
+  if(!r||!r.ok){clearTimeout(wbPollT);wbPollT=setTimeout(wbRefresh,10000);return;}   // v464: a single failed poll must not stop the queue heartbeat — otherwise the player is dropped as «idle»
   if((r.level||0)<S.level&&Date.now()-wbSync>20000){wbSync=Date.now();try{await cloudFlush();}catch(e){}try{const r2=await EmberNet.wb();if(r2&&r2.ok)r=r2;}catch(e){}}   // v296: the server had an older save of the hero
   const strip=o=>JSON.stringify(o,(k,v)=>k==='start_in'?v!=null:k==='_at'?undefined:v);   // v379: the countdown ticks by itself — a new number from the server is no reason to redraw the page
   const was=strip(WBM),now0=Date.now();WBM=r;{const mark=x=>{if(x&&x.start_in!=null)x._at=now0+x.start_in*1000;};mark(r.mine);(r.bosses||[]).forEach(mark);}
@@ -15473,7 +15474,8 @@ function mbRoomsServer(st,ro){MB_LATE_ON=!!((st.conds||{}).late);
     bar.querySelector('[data-rp="sp"]').onclick=e=>{V.sp=V.sp>=8?1:V.sp*2;e.currentTarget.textContent='Скорость ×'+V.sp;};return;}
   MBX.poll=setInterval(async()=>{if(MBX.V!==V){clearInterval(MBX.poll);return;}const t0=Date.now();
     try{const s=await mbApi(`/mb/state?gid=${MBS.gid}&from=${MBS.logN}`);if(MBX.V!==V)return;MBS.off=MBS.off*0.7+(s.now-(t0+Date.now())/2)*0.3;
-      V.feedRows(s.log||[]);MBS.logN+=(s.log||[]).length;if(s.fab)FAB=s.fab;if(s.d0!=null)D0=s.d0;if(s.hash)V.opt.hash=s.hash;if(s.winner!=null)V.opt.winner=s.winner;}catch(e){}},2500);}
+      V.feedRows(s.log||[]);MBS.logN+=(s.log||[]).length;if(s.fab)FAB=s.fab;if(s.d0!=null)D0=s.d0;if(s.hash)V.opt.hash=s.hash;if(s.winner!=null)V.opt.winner=s.winner;
+      if(s.status==='done'&&!V.duel&&V.endT==null&&!document.querySelector('.mbend')){MBS.final=s;V.endT=setTimeout(()=>mbEnd(V),2600);}}catch(e){}},2500);}
 function mbBattleServer(st,ro){MB_LATE_ON=!!((st.conds||{}).late);MB_KIT_ON=MB_KIT_DEF[(st.conds||{}).kit]?(st.conds||{}).kit:'steel';if(st.mode==='rooms')return mbRoomsServer(st,ro);
   const fighters=st.fighters||[],N=st.n||fighters.length,myIdx=st.me&&st.me.joined?st.me.idx:-1;
   // v265: a finished battle opened later plays as a replay from the first second, on its own clock, with speed and skip

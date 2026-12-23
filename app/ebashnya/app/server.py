@@ -8995,7 +8995,7 @@ def mb_places(proto, k):
     return [parts[order[len(order) - p]] for p in range(1, min(k, len(order)) + 1)]
 
 def mb_finish(g):
-    """The last blow has fallen: one results post, whatever restarts happen (status changes once, under the lock)."""
+    """The last blow has fallen: the prizes land once, under the lock, whatever restarts happen (status changes once)."""
     with db_lock:
         cur = _mb_row(g["id"])
         if not cur or cur["status"] != "running":
@@ -9003,7 +9003,6 @@ def mb_finish(g):
         if not db.execute("UPDATE mb_games SET status='done', finished=? WHERE id=? AND status='running'", (time.time(), g["id"])).rowcount:
             return
         proto = json.loads(cur["proto"])
-        N = len(proto["fighters"])
         top = mb_places(proto, cur["conds"].get("places", 1))
         ps = mb_prize_list(cur)
         # v271: the skips of each prize place land on the winner's account at once; places nobody took give them back
@@ -9018,24 +9017,72 @@ def mb_finish(g):
                 mb_sk_refund(cur, k, "massacre-skips-back")
         db.commit()
     _mb_cache.pop(g["id"], None)
-    w = top[0]
-    # v318: who knocked out the most (monsters in «Комнаты» don't count); a tie goes to the one who stood longer
-    kc, place_of = {}, {v: k for k, v in enumerate(proto.get("order") or [])}
-    for r in json.loads(cur["log"] or "[]"):
-        if r[2] is not None and r[2] >= 0:
-            kc[r[2]] = kc.get(r[2], 0) + 1
-    tk = max(kc, key=lambda i: (kc[i], place_of.get(i, -1))) if kc else None
-    tn = kc.get(tk, 0) if tk is not None else 0
-    rows = [f"{MB_MEDAL.get(i, f'{i}.')} {_mb_who(p)}{_mb_cls(p)}" + (f" — {mb_prize_html(ps[i - 1])}" if i <= len(ps) else "") for i, p in enumerate(top, 1)]
-    cap = (f"🏆 <b>Итоги: {html_esc(cur['title'])}</b>\n\n"
-           f"Последним на ногах остался {_mb_who(w)}{_mb_cls(w)}\n\n"
-           + ("Призовые места:\n" if len(top) > 1 else "Приз:\n") + "\n".join(rows) + "\n\n"
-           + (f"🗡 Больше всех выбил: {_mb_who(proto['fighters'][tk])}{_mb_cls(proto['fighters'][tk])} — {tn} {plural_ru(tn, 'боец', 'бойца', 'бойцов')}\n\n" if tn > 0 else "")
-           + f"👥 Бойцов было {N}. "
-           + ("Честный бой: исход решила сама битва, без жребия." if proto.get("mode") == "fair"
-              else "Честный бой в комнатах башни." if proto.get("mode") == "rooms"
-              else "Жребий учитывал прокачку: шанс у каждого от ×0,7 до ×1,5."))
-    kb = {"inline_keyboard": [[{"text": "🎬 Реплей бойни", "url": app_link("mb_" + cur["id"])}]]}
+    _mb_results(g["id"])
+
+def _mb_results(gid):
+    """v465: the results post (the winner's card, else plain text) must go out — a refusal by Telegram (429, a hiccup)
+    used to lose it forever, because the game was already «done» and mb_loop never looked at it again. A failed attempt
+    leaves the «results_sent» flag unset, and mb_loop comes back to it until the post is delivered."""
+    with db_lock:
+        cur = _mb_row(gid)
+    if not cur or cur["status"] != "done" or (cur.get("flags") or {}).get("results_sent"):
+        return
+    failed = False
+    try:
+        proto = json.loads(cur["proto"])
+        N = len(proto["fighters"])
+        top = mb_places(proto, cur["conds"].get("places", 1))
+        ps = mb_prize_list(cur)
+        w = top[0]
+        # v318: who knocked out the most (monsters in «Комнаты» don't count); a tie goes to the one who stood longer
+        kc, place_of = {}, {v: k for k, v in enumerate(proto.get("order") or [])}
+        for r in json.loads(cur["log"] or "[]"):
+            if r[2] is not None and r[2] >= 0:
+                kc[r[2]] = kc.get(r[2], 0) + 1
+        tk = max(kc, key=lambda i: (kc[i], place_of.get(i, -1))) if kc else None
+        tn = kc.get(tk, 0) if tk is not None else 0
+        rows = [f"{MB_MEDAL.get(i, f'{i}.')} {_mb_who(p)}{_mb_cls(p)}" + (f" — {mb_prize_html(ps[i - 1])}" if i <= len(ps) else "") for i, p in enumerate(top, 1)]
+        cap = (f"🏆 <b>Итоги: {html_esc(cur['title'])}</b>\n\n"
+               f"Последним на ногах остался {_mb_who(w)}{_mb_cls(w)}\n\n"
+               + ("Призовые места:\n" if len(top) > 1 else "Приз:\n") + "\n".join(rows) + "\n\n"
+               + (f"🗡 Больше всех выбил: {_mb_who(proto['fighters'][tk])}{_mb_cls(proto['fighters'][tk])} — {tn} {plural_ru(tn, 'боец', 'бойца', 'бойцов')}\n\n" if tn > 0 else "")
+               + f"👥 Бойцов было {N}. "
+               + ("Честный бой: исход решила сама битва, без жребия." if proto.get("mode") == "fair"
+                  else "Честный бой в комнатах башни." if proto.get("mode") == "rooms"
+                  else "Жребий учитывал прокачку: шанс у каждого от ×0,7 до ×1,5."))
+        kb = {"inline_keyboard": [[{"text": "🎬 Реплей бойни", "url": app_link("mb_" + cur["id"])}]]}
+    except Exception as e:
+        log.warning("mb results build: %s", e)
+        failed = True
+    if not failed:
+        try:
+            png = mb_card_png(w["cls"], "@" + w["username"] if w.get("username") else (w.get("name") or "Победитель"))
+        except Exception as e:
+            log.warning("mb card: %s", e)
+            png = None
+        ok = False
+        try:
+            r = tg_multipart("sendPhoto", {"photo": ("winner.png", png, "image/png")}, chat_id=cur["chat_id"], caption=cap,
+                             parse_mode="HTML", reply_markup=kb) if png else {"ok": False}
+            ok = bool(r.get("ok"))
+        except Exception as e:
+            log.warning("mb card send: %s", e)
+        if not ok:
+            ok = _mb_send(cur, cap, kb) == 0.0
+        if not ok:
+            failed = True
+    if failed:
+        with db_lock:
+            g2 = _mb_row(gid)
+            if g2 and not (g2.get("flags") or {}).get("results_sent"):
+                db.execute("UPDATE mb_games SET flags=? WHERE id=?", (json.dumps(dict(g2["flags"], res_at=time.time())), gid))
+                db.commit()
+        return
+    with db_lock:
+        g2 = _mb_row(gid)
+        if g2:
+            db.execute("UPDATE mb_games SET flags=? WHERE id=?", (json.dumps(dict(g2["flags"], results_sent=1)), gid))
+            db.commit()
     killer = {r[1]: r[2] for r in json.loads(cur["log"] or "[]")}
     idx = {id(p): i for i, p in enumerate(proto["fighters"])}
     for i, p in enumerate(top, 1):
@@ -9049,15 +9096,6 @@ def mb_finish(g):
                                  else "Пропуски уже на твоём счёте, остальное — организатор свяжется с тобой." if ps[i - 1].get("sk")
                                  else "Организатор свяжется с тобой.")) if i <= len(ps) else ""),
                           {"inline_keyboard": [[{"text": "🎬 Реплей бойни", "url": app_link("mb_" + cur["id"])}]]}))
-    png = mb_card_png(w["cls"], "@" + w["username"] if w.get("username") else (w.get("name") or "Победитель"))
-    try:
-        r = tg_multipart("sendPhoto", {"photo": ("winner.png", png, "image/png")}, chat_id=cur["chat_id"], caption=cap,
-                         parse_mode="HTML", reply_markup=kb) if png else {"ok": False}
-    except Exception as e:
-        log.warning("mb card send: %s", e)
-        r = {"ok": False}
-    if not r.get("ok"):
-        _mb_send(cur, cap, kb)
     if cur["post_mid"]:
         tg_try("unpinChatMessage", chat_id=cur["chat_id"], message_id=cur["post_mid"])
     if (cur.get("flags") or {}).get("pin_mid"):       # v328: the «pinned» service line goes with the pin
@@ -9074,8 +9112,17 @@ def mb_loop():
         try:
             now = time.time()
             with db_lock:
-                ids = db.execute("SELECT id, status, reg_ends, plan_at FROM mb_games WHERE status IN ('reg','running')").fetchall()
+                ids = db.execute("SELECT id, status, reg_ends, plan_at FROM mb_games WHERE status IN ('reg','running') "
+                                 "OR (status='done' AND finished>?)", (now - 7200,)).fetchall()
             for gid, status, reg_ends, plan_at in ids:
+                if status == "done":
+                    # v465: a results post Telegram refused (429, a hiccup) is retried until it goes out
+                    with db_lock:
+                        g = _mb_row(gid)
+                    fl = g["flags"] if g else {}
+                    if not fl.get("results_sent") and now - float(fl.get("res_at") or 0) >= 20:
+                        _mb_results(gid)
+                    continue
                 if status == "reg":
                     if now >= max(reg_ends, plan_at - MB_LEAD_IN):
                         mb_draw(gid)
