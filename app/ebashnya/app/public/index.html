@@ -11571,9 +11571,9 @@ function ghostFinish(){setTimeout(questsRefresh,1500);
 }
 /* ---- FRIENDS: a challenge card with a link that drops a friend at the tower gate ---- */
 /* v288: rewards at every stage of the friend's climb, uncapped (mirror of server _ref_steps) */
-/* v354: 5–10–15–20–25–30 rest skips, then 30 for every next 100 floors without end (same as the server's _ref_steps) */
-const REF_STEPS=(()=>{const o=[[10,5,1,2000,50],[30,10,2,5000,150],[60,15,3,10000,300],[100,20,3,20000,500],[150,25,4,35000,800],[200,30,4,50000,1200],[300,30,5,80000,1800]];
-  for(let r=400;r<=1000;r+=100)o.push([r,30,5,60000+r*80,1500+r*2]);for(let r=1100;r<=20000;r+=100)o.push([r,30,2,60000+r*12,1200+Math.floor(r*2/5)]);
+/* v466: 2–4–6–8–10–10 rest skips, then 10 for every next 100 floors without end (same as the server's _ref_steps) */
+const REF_STEPS=(()=>{const o=[[10,2,1,2000,50],[30,4,2,5000,150],[60,6,3,10000,300],[100,8,3,20000,500],[150,10,4,35000,800],[200,10,4,50000,1200],[300,10,5,80000,1800]];
+  for(let r=400;r<=1000;r+=100)o.push([r,10,5,60000+r*80,1500+r*2]);for(let r=1100;r<=20000;r+=100)o.push([r,10,2,60000+r*12,1200+Math.floor(r*2/5)]);
   return o.map(a=>({room:a[0],skips:a[1],cores:a[2],gold:a[3],dust:a[4]}));})();
 let REF=null;
 function pid(){if(!S.pid){S.pid=Math.random().toString(36).slice(2,10);persist();}return S.pid;}
@@ -11894,7 +11894,7 @@ function friendsSection(){
   return `<h2>Друзья <small>награда тебе и другу</small></h2>
   <div class="raid px px-in">
     <p class="note" style="margin:0;text-align:left">Пригласи друга. В сообщении будет кнопка «Войти в башню» — друг начнёт свою игру с подарком, а ты получишь награду, когда он пройдёт:</p>
-    <div class="refsteps">${REF_STEPS.slice(0,8).map(r=>`<span>${r.room} комнат: ${TKI()}${r.skips} <img src="${CORE_ICON}" alt="">${r.cores} <img src="${UI.coin}" alt="">${fmtN(r.gold)} <img src="${DUST_ICON}" alt="">${fmtN(r.dust)}</span>`).join('')}<span>…и дальше каждые 100 комнат — по 30 пропусков, без конца</span></div>
+    <div class="refsteps">${REF_STEPS.slice(0,8).map(r=>`<span>${r.room} комнат: ${TKI()}${r.skips} <img src="${CORE_ICON}" alt="">${r.cores} <img src="${UI.coin}" alt="">${fmtN(r.gold)} <img src="${DUST_ICON}" alt="">${fmtN(r.dust)}</span>`).join('')}<span>…и дальше каждые 100 комнат — по 10 пропусков, без конца</span></div>
     ${on?(fr.length?`<ol class="lb reflist">${fr.slice(0,100).map((f,i)=>`<li><span class="lr">${i+1}</span><span class="ln">${esc(f.name)}${f.hold?' <small class="rhold" title="Награды за этого друга ждут проверки анти-чита">⏳ проверка</small>':''}</span><span class="lc" title="этапов пройдено · следующий">${REF_STEPS.filter(r=>f.room>=r.room).length}${(()=>{const n=REF_STEPS.find(r=>r.room>f.room);return n?' → '+n.room:''})()}</span><b class="lv">${f.room}</b></li>`).join('')}</ol>`:'<p class="note">Пока никто не пришёл по твоей ссылке.</p>'):'<p class="note">Счётчик друзей работает в Telegram. Здесь можно посмотреть и скопировать вызов.</p>'}
     ${refReady()?`<button class="btn gold" data-act="ref-claim">Забрать: ${TKI()}${REF.claimable.skips} пропусков · ядра ${REF.claimable.cores} · ${fmtN(REF.claimable.gold||0)} золота · ${fmtN(REF.claimable.dust||0)} пыли</button>`:''}
     <button class="btn ember" data-act="challenge">Пригласить друга</button></div>`;

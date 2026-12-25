@@ -78,22 +78,29 @@ RAID_SHARE = 8                # each new raider adds this many typical hits to t
 # v288: a reward at every stage of the friend's climb, not only up to 60: (room, rest skips, cores, gold, dust) for the inviter.
 # 10, 30, 60, 100, 150, 200, 300, then every 100 floors up to 1000, then every 250. Stars are never given, only bought.
 def _ref_steps():
-    # v354: rest skips 5–10–15–20–25–30 for the first six stages, then 30 for every next 100 floors, without end
-    # (v289 gave 1–3). Past 1000 the stages are every 100 floors too (were every 250); cores, gold and dust per stage are
-    # scaled to the shorter step (×0.4), so a long climb brings about as much of them as before.
-    out = [(10, 5, 1, 2000, 50), (30, 10, 2, 5000, 150), (60, 15, 3, 10000, 300), (100, 20, 3, 20000, 500),
-           (150, 25, 4, 35000, 800), (200, 30, 4, 50000, 1200), (300, 30, 5, 80000, 1800)]
+    # v466: rest skips cut to 2–4–6–8–10–10 for the first six stages, then 10 for every next 100 floors, without end
+    # (v354 gave 5–10–15–20–25–30). Cores, gold and dust per stage are unchanged.
+    out = [(10, 2, 1, 2000, 50), (30, 4, 2, 5000, 150), (60, 6, 3, 10000, 300), (100, 8, 3, 20000, 500),
+           (150, 10, 4, 35000, 800), (200, 10, 4, 50000, 1200), (300, 10, 5, 80000, 1800)]
     for r in range(400, 1001, 100):
-        out.append((r, 30, 5, 60000 + r * 80, 1500 + r * 2))
+        out.append((r, 10, 5, 60000 + r * 80, 1500 + r * 2))
     for r in range(1100, 20001, 100):
-        out.append((r, 30, 2, 60000 + r * 12, 1200 + r * 2 // 5))
+        out.append((r, 10, 2, 60000 + r * 12, 1200 + r * 2 // 5))
     return out
+
+def _ref_skips_old(n):
+    """the skips a stage gave before v466: 5–10–15–20–25–30, then 30 for every later stage."""
+    base = [5, 10, 15, 20, 25, 30, 30]
+    return [base[i] if i < len(base) else 30 for i in range(n)]
 
 def _ref_steps_v289():
     """the old stages — only to move friends past floor 1000 to the new count once (see _mig354)"""
     out = [(10,), (30,), (60,), (100,), (150,), (200,), (300,)] + [(r,) for r in range(400, 1001, 100)]
     return out + [(r,) for r in range(1250, 20001, 250)]
 REF_STEPS = _ref_steps()
+# v466: a friend who had already reached stages before the update keeps the old skips for those stages (see _mig_ref466);
+# only what he climbs later, and everything a friend who came after the update earns, pays the new (lower) amount.
+REF_SKIPS_OLD = _ref_skips_old(len(REF_STEPS))
 WELCOME = {"skips": 5, "cores": 1}                     # the newcomer's gift: rest skips land on the server balance at once
 
 ADMIN_IDS = {int(x) for x in os.environ.get("ADMIN_IDS", "678418106").replace(" ", "").split(",") if x}
@@ -136,6 +143,7 @@ db.execute("""CREATE TABLE IF NOT EXISTS players(
 # columns added after the first release: added in place, existing players keep their records
 _cols = {r[1] for r in db.execute("PRAGMA table_info(players)")}
 for col, decl in [("ref_by", "INTEGER"), ("welcomed", "INTEGER DEFAULT 0"), ("ref_paid", "INTEGER DEFAULT 0"),
+                  ("ref_old", "INTEGER DEFAULT 0"),
                   ("notify", "INTEGER DEFAULT 0"), ("rest_at", "REAL DEFAULT 0"), ("reminded", "REAL DEFAULT 0"),
                   ("seen", "REAL DEFAULT 0"), ("notify_off", "INTEGER DEFAULT 0"), ("can_pm", "INTEGER DEFAULT 0"),
                   ("wipe_at", "REAL DEFAULT 0")]:
@@ -307,10 +315,10 @@ def _publish_progress(user, sv):
     cls = CLS_RU.get(sv.get("cls"))
     if not cls:
         return
-    row = db.execute("SELECT room, first_seen, level, wins, kills, bosses, ref_by, cls FROM players WHERE id=?", (uid,)).fetchone()
+    row = db.execute("SELECT room, first_seen, level, wins, kills, bosses, ref_by, cls, ref_old FROM players WHERE id=?", (uid,)).fetchone()
     if not row:
         return
-    prev, first_seen, lvl, wins, kills, bosses, inviter, old_cls = row
+    prev, first_seen, lvl, wins, kills, bosses, inviter, old_cls, ref_old = row
     prev = prev or 0
     st, room = sv["st"], sv["maxCleared"]
     if room > st["wins"] + 1 or st.get("bosses", 0) < room // 50:
@@ -333,9 +341,10 @@ def _publish_progress(user, sv):
         if cid:
             nb = sum(range(prev // 50 + 1, best // 50 + 1))
             db.execute("UPDATE clans SET xp=COALESCE(xp,0)+? WHERE id=?", (nb, cid))
-    steps = [st for st in REF_STEPS if prev < st[0] <= best] if inviter else []
+    steps = [(i, st) for i, st in enumerate(REF_STEPS) if inviter and prev < st[0] <= best]
     if steps:
-        return (inviter, display_name(user), steps[-1][0], *(sum(x[i] for x in steps) for i in range(1, 5)),
+        sk = sum(REF_SKIPS_OLD[i] if i < (ref_old or 0) else st[1] for i, st in steps)
+        return (inviter, display_name(user), steps[-1][1][0], sk, *(sum(st[j] for _i, st in steps) for j in (2, 3, 4)),
                 not _ref_trusted(uid))
 
 def _cls_aliases(key):
@@ -609,9 +618,9 @@ def _ref_trusted(fid):
     return not r or r[0] == "cleared"
 
 def ref_state(uid):
-    rows = db.execute("SELECT id, name, room, ref_paid FROM players WHERE ref_by=? ORDER BY room DESC LIMIT 100", (uid,)).fetchall()
+    rows = db.execute("SELECT id, name, room, ref_paid, ref_old FROM players WHERE ref_by=? ORDER BY room DESC LIMIT 100", (uid,)).fetchall()
     friends, skips, cores, gold, dust = [], 0, 0, 0, 0
-    for fid, name, room, paid in rows:
+    for fid, name, room, paid, oldn in rows:
         ok = _ref_trusted(fid)
         friends.append((fid, name, room, paid, ok))
         if not ok:
@@ -620,7 +629,7 @@ def ref_state(uid):
             if need > (room or 0):
                 break
             if i >= (paid or 0):
-                skips += k_
+                skips += REF_SKIPS_OLD[i] if i < (oldn or 0) else k_
                 cores += c
                 gold += g
                 dust += d
@@ -1480,6 +1489,18 @@ def _mig354():
         db.commit()
     log.info("v354 migration done")
 
+def _mig_ref466():
+    """once: the referral skips went down, so friends who had already reached stages keep the old amount for them.
+    ref_old fixes how many of a friend's stages pay the old skips; whatever he climbs later pays the new ones."""
+    with db_lock:
+        if _kv_get("ref466", ""):
+            return
+        for fid, room in db.execute("SELECT id, room FROM players WHERE ref_by IS NOT NULL").fetchall():
+            db.execute("UPDATE players SET ref_old=? WHERE id=?", (sum(1 for st in REF_STEPS if st[0] <= (room or 0)), fid))
+        _kv_set("ref466", "1")
+        db.commit()
+    log.info("v466 referral migration done")
+
 def notice_set(user, body):
     if user["id"] not in ADMIN_IDS:
         return 403, {"ok": False}
@@ -1666,7 +1687,7 @@ def _wipe_of(uid):
     return w
 
 
-_WIPE_COLS = "room=0, level=1, kills=0, bosses=0, wins=0, reached=NULL"
+_WIPE_COLS = "room=0, level=1, kills=0, bosses=0, wins=0, reached=NULL, ref_old=0"
 
 # everything the game shows about a player goes with the wipe: raid damage and places in every chat, tries, quests,
 # group rewards, duels, ghosts. Kept: stars and what was bought with them, NFT gifts, referrals, the fight log for /stats.
@@ -10727,6 +10748,7 @@ if __name__ == "__main__":
     # These loops never call getUpdates, so they must run in both modes: with
     # EMBER_NO_BOT the reminders, channel checks and event closings still happen.
     _mig354()
+    _mig_ref466()
     threading.Thread(target=reminder_loop, daemon=True).start()
     threading.Thread(target=chan_loop, daemon=True).start()
     threading.Thread(target=wb_loop, daemon=True).start()
